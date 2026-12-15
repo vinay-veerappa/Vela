@@ -2890,6 +2890,7 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
             ...(out.ownScale ? { ownScale: true } : {}),
             ...(out.percentBaseline !== undefined ? { percentBaseline: out.percentBaseline } : {}),
             ...(out.priceAxisLabel ? { priceAxisLabel: true } : {}),
+            ...(out.excludeFromAutoscale ? { excludeFromAutoscale: true } : {}),
             native: { type, ...(channel !== type ? { channel } : {}) },
             ...(anchorTime != null ? { anchorTime } : {}),
             ...(d.legend === false ? { legend: false } : {}),
@@ -3375,7 +3376,8 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
                 model.shorttitle !== prevModel.shorttitle ||
                 (model.ownScale === true) !== prevOwnScale ||
                 model.percentBaseline !== prevModel.percentBaseline ||
-                model.priceAxisLabel !== prevModel.priceAxisLabel)
+                model.priceAxisLabel !== prevModel.priceAxisLabel ||
+                model.excludeFromAutoscale !== prevModel.excludeFromAutoscale)
         ) {
             record.pendingStructural = true;
         }

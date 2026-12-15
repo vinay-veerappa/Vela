@@ -34,6 +34,8 @@ export interface NativeIndicatorOutput {
     percentBaseline?: 'pane' | 'own';
     /** Show a colored last-value + name badge on the price axis (see `IndicatorModel.priceAxisLabel`). */
     priceAxisLabel?: boolean;
+    /** Render at exact prices without stretching the pane's Y autoscale (see `IndicatorModel.excludeFromAutoscale`). */
+    excludeFromAutoscale?: boolean;
     /**
      * Value-axis override for the pane this native OWNS (see `IndicatorModel.paneAxis`):
      * `'none'` for content that is not value-mapped, or band labels for a categorical

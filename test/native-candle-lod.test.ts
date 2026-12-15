@@ -195,19 +195,21 @@ describe('aggregateCandleColumns (sub-pixel LOD bucketing)', () => {
         expect(sticks).toEqual([{ x: 0, hi: 42, lo: 9, color: 'up' }]);
     });
 
-    it('emits one stick per pixel column and skips holes and zero-range bars', () => {
+    it('emits one stick per pixel column, skips holes and invalid bars, and keeps valid zero-range dojis', () => {
         const bars: Array<OHLCV | undefined> = [
             bar(1, 10, 12, 9, 11),
             bar(2, 11, 13, 10, 12),
             undefined,
-            bar(4, 20, 20, 20, 20), // zero-range: skipped
+            bar(3, NaN, NaN, NaN, NaN), // unstarted intro / invalid: skipped
+            bar(4, 20, 20, 20, 20), // valid 4-price doji / first-tick forming bar: kept
             bar(5, 30, 32, 29, 31),
         ];
-        // Two bars in column 0, the last one in column 1.
+        // Two bars in column 0, the remaining valid bars in column 1.
         const xOf = (i: number): number => (i < 2 ? 0 : 1);
-        const sticks = aggregateCandleColumns(bars, 0, 4, xOf, yOf, dirColor);
+        const sticks = aggregateCandleColumns(bars, 0, 5, xOf, yOf, dirColor);
         expect(sticks).toEqual([
             { x: 0, hi: 13, lo: 9, color: 'up' },
+            { x: 1, hi: 20, lo: 20, color: 'up' },
             { x: 1, hi: 32, lo: 29, color: 'up' },
         ]);
     });

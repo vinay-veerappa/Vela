@@ -198,7 +198,7 @@ export function aggregateCandleColumns(
     };
     for (let i = i0; i <= i1; i += 1) {
         const b = bars[i];
-        if (!b || b.high <= b.low) continue;
+        if (!b || (b as { _introHidden?: boolean })._introHidden || !Number.isFinite(b.open) || !Number.isFinite(b.high) || !Number.isFinite(b.low) || !Number.isFinite(b.close) || b.high < b.low) continue;
         const x = Math.round(xOf(i));
         if (x !== col) {
             flush();

@@ -252,15 +252,17 @@ export class Canvas2dBackend implements IRenderBackend {
         ctx.lineWidth = 1;
         for (let i = i0; i <= i1; i += 1) {
             const b = bars[i];
-            if (!b || b.high <= b.low) continue;
+            if (!b || (b as { _introHidden?: boolean })._introHidden || !Number.isFinite(b.open) || !Number.isFinite(b.high) || !Number.isFinite(b.low) || !Number.isFinite(b.close) || b.high < b.low) continue;
             const x = Math.round(coords.logicalToX(i)) + 0.5;
             const color = barColors.get(b.time) ?? (b.close >= b.open ? up : down);
             const hY = coords.priceToY(b.high, pane.scale, pane.bounds);
             const lY = coords.priceToY(b.low, pane.scale, pane.bounds);
+            const topY = Math.min(hY, lY);
+            const botY = Math.max(topY + 1 / coords.dpr, Math.max(hY, lY));
             ctx.strokeStyle = color;
             ctx.beginPath();
-            ctx.moveTo(x, hY);
-            ctx.lineTo(x, lY);
+            ctx.moveTo(x, topY);
+            ctx.lineTo(x, botY);
             if (drawTicks) {
                 const oY = coords.priceToY(b.open, pane.scale, pane.bounds);
                 const cY = coords.priceToY(b.close, pane.scale, pane.bounds);
@@ -543,7 +545,9 @@ export class Canvas2dBackend implements IRenderBackend {
         const fading = this.candleStructureAlpha > this.candleBodyAlpha + 0.001;
         for (let i = i0; i <= i1; i += 1) {
             const b = bars[i];
-            if (!b || b.high <= b.low) continue; // skip zero-range candles (e.g. the intro reveal's un-started state)
+            // Skip invalid or unstarted intro bars; render valid zero-range (high === low) candles
+            // as crisp 1-device-px dojis so first-tick forming bars and flat low-TF candles stay visible.
+            if (!b || (b as { _introHidden?: boolean })._introHidden || !Number.isFinite(b.open) || !Number.isFinite(b.high) || !Number.isFinite(b.low) || !Number.isFinite(b.close) || b.high < b.low) continue;
             // Wick + body snapped to the device grid as one unit, so the wick is always
             // dead-center in the body and the gap between candles stays uniform.
             const g = candleGeometry(coords.logicalToX(i), spacing, coords.dpr, this.candleBodyScale);
@@ -599,7 +603,7 @@ export class Canvas2dBackend implements IRenderBackend {
                     }
                 } else {
                     ctx.moveTo(x, wickTop);
-                    ctx.lineTo(x, wickBottom);
+                    ctx.lineTo(x, Math.max(wickTop + 1 / coords.dpr, wickBottom));
                 }
                 ctx.stroke();
             }
@@ -647,8 +651,8 @@ export class Canvas2dBackend implements IRenderBackend {
         extent: 'range' | 'body' = 'range',
     ): void {
         const yOf = (price: number): number => coords.priceToY(price, pane.scale, pane.bounds);
-        // A body can be flat (a doji): it keeps one device pixel, as a wide candle's does.
-        const minH = extent === 'body' ? 1 / coords.dpr : 0;
+        // Flat (zero-range) candles and doji bodies keep one device pixel so they never disappear at sub-pixel zoom.
+        const minH = 1 / coords.dpr;
         ctx.lineWidth = 1;
         for (const s of aggregateCandleColumns(bars, i0, i1, (i) => coords.logicalToX(i), yOf, colorOf, extent)) {
             const x = s.x + 0.5;
