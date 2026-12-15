@@ -136,6 +136,7 @@ export function overlaySeriesRange(
         }
     };
     for (const model of models) {
+        if (model.excludeFromAutoscale) continue;
         const off = offsetOf(model.id);
         for (const s of model.series) if (s.overlay === true) considerSeries(s, i0, i1, off, consider);
     }

@@ -1605,6 +1605,12 @@ export class NativeRenderer implements IChartRenderer {
     private revealCandle(b: OHLCV, i: number, p: number, n: number, style: IntroStyle): OHLCV {
         const SPAN = 0.55; // fraction of the timeline the wave takes to cross left→right
         const local = Math.max(0, Math.min(1, (p - (i / Math.max(1, n - 1)) * SPAN) / (1 - SPAN)));
+        // Un-started bars stay hidden during the intro sweep via an internal flag while keeping
+        // finite OHLC prices (so chrome/bid-ask/axis readers of `scene.bars` stay unaffected)
+        // and allowing real zero-range (high === low) doji / first-tick live candles to render.
+        if (local <= 0) {
+            return { ...b, high: b.open, low: b.open, close: b.open, _introHidden: true } as OHLCV;
+        }
         let t: number;
         if (style === 'settle') {
             const c1 = 1.70158;
@@ -4382,7 +4388,8 @@ export class NativeRenderer implements IChartRenderer {
             // User drawings do not expand the scale (placing one in the empty margin must not
             // yank the window to follow the cursor) unless their type asks for it. Pine
             // drawings fold in.
-            let dr = this.chrome.paneDrawingsRange(masterModels, this.scene, pane === pricePane, vr);
+            const scaleModels = masterModels.filter((m) => !m.excludeFromAutoscale);
+            let dr = this.chrome.paneDrawingsRange(scaleModels, this.scene, pane === pricePane, vr);
             const ur = this.userDrawings?.autoscaleRangeForPane(pane.id, visibleTime.from, visibleTime.to) ?? null;
             if (ur) dr = dr ? { min: Math.min(dr.min, ur.min), max: Math.max(dr.max, ur.max) } : ur;
             // force_overlay series render on the price pane whatever pane their indicator
@@ -4396,7 +4403,7 @@ export class NativeRenderer implements IChartRenderer {
             // nothing else on the pane can be measured: the bars then keep the scale, so the
             // axis stays on the price range while hidden instead of the {0,1} placeholder.
             const includeCandles = pane.kind === 'price'
-                && (!this.scene.candlesHidden || this.priceLayersAnchoredToBars(masterModels) || !this.paneHasMeasurableContent(masterModels, dr));
+                && (!this.scene.candlesHidden || this.priceLayersAnchoredToBars(masterModels) || !this.paneHasMeasurableContent(scaleModels, dr));
             // Each pane logs (or not) on its OWN flag — the price pane from the scene setting,
             // study panes from their own — so a study going log never touches the price pane.
             // Scale price chart only: the bars alone set the price window, and indicator plots,
@@ -4404,7 +4411,7 @@ export class NativeRenderer implements IChartRenderer {
             // With the bars out of the scale there is nothing else to fit, so it does not apply.
             const priceOnly = pane === pricePane && this.scene.scalePriceOnly && includeCandles;
             const panePct = percentScaleFor(this.scene, pane);
-            const ownBaselineIds = new Set(masterModels.filter((m) => m.percentBaseline === 'own').map((m) => m.id));
+            const ownBaselineIds = new Set(scaleModels.filter((m) => m.percentBaseline === 'own').map((m) => m.id));
             const valueScaleOf = (id: string): number => {
                 if (!panePct || !ownBaselineIds.has(id)) return 1;
                 const ownBase = this.scene.modelPercentBaselines.get(id);
@@ -4412,7 +4419,7 @@ export class NativeRenderer implements IChartRenderer {
             };
             pane.scaleTarget = priceOnly
                 ? computePaneScale([], this.bars, true, i0, s1, null, paneLogScale(this.scene, pane), (id) => this.scene.offsetOf(id), margins)
-                : computePaneScale(masterModels, this.bars, includeCandles, i0, s1, dr, paneLogScale(this.scene, pane), (id) => this.scene.offsetOf(id), margins, valueScaleOf);
+                : computePaneScale(scaleModels, this.bars, includeCandles, i0, s1, dr, paneLogScale(this.scene, pane), (id) => this.scene.offsetOf(id), margins, valueScaleOf);
             // The volume layer is a bespoke renderer layer with no model series, so on its own
             // pane the master scale would be the empty {0,1} placeholder (axis reads "0.50").
             // Drive it from the visible volume instead, matching the columns' bottom-anchored

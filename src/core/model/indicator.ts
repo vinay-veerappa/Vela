@@ -105,6 +105,13 @@ export interface IndicatorModel {
      */
     priceAxisLabel?: boolean;
     /**
+     * When true, this indicator's series, price lines, and drawings render at their
+     * exact prices without expanding the pane's Y autoscale — used by distant multi-day
+     * reference-level overlays (Volume Profile, GEX, session levels) so they never
+     * squash low-timeframe candles.
+     */
+    excludeFromAutoscale?: boolean;
+    /**
      * Chart time (epoch ms) of the execution's FIRST bar. Index-aligned payloads —
      * dense series point/bar arrays and `bar_index` drawing coordinates — count from
      * this bar, so a renderer aligns them to the chart via the offset of this time in
