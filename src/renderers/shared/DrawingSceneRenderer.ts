@@ -104,8 +104,13 @@ function lineCoversWindow(a: number, b: number, extend: DrawingExtend, lo: numbe
  * → lines → labels.
  */
 export class DrawingSceneRenderer {
-    /** measureText width cache, keyed by `${font} ${text}`, persists across frames. */
+    /** measureText width cache, keyed by `${font} ${text}`, bounded to prevent unbounded growth on dynamic labels. */
     private readonly widthCache = new Map<string, number>();
+    private static readonly MAX_WIDTH_CACHE = 2048;
+
+    clearCache(): void {
+        this.widthCache.clear();
+    }
     /** Tooltip hit-rects captured while drawing the CURRENT set (rebuilt per render). */
     private tipRegions: LabelTipRegion[] = [];
     /**
@@ -299,6 +304,7 @@ export class DrawingSceneRenderer {
             const a = this.resolveLine(lf.line1, W, H, xOf, yOf);
             const b = this.resolveLine(lf.line2, W, H, xOf, yOf);
             if (!a || !b) continue;
+            if (Math.max(a[0], a[2], b[0], b[2]) < 0 || Math.min(a[0], a[2], b[0], b[2]) > W) continue;
             const orient = (s: [number, number, number, number]): [number, number, number, number] =>
                 s[0] > s[2] || (s[0] === s[2] && s[1] > s[3]) ? [s[2], s[3], s[0], s[1]] : s;
             const a2 = orient(a);
@@ -326,20 +332,26 @@ export class DrawingSceneRenderer {
     // ── polylines ──────────────────────────────────────────────────────────────
     private drawPolylines(ctx: CanvasRenderingContext2D, W: number, xOf: (l: number) => number, yOf: (p: number) => number | null): void {
         for (const pl of this.set.polylines) {
+            const rawPts = pl.points;
+            if (rawPts.length < 2) continue;
+            // Fast horizontal viewport cull before allocating projected point tuples.
+            let minX = Infinity;
+            let maxX = -Infinity;
+            for (let i = 0; i < rawPts.length; i += 1) {
+                const p = rawPts[i]!;
+                const x = xOf(this.logicalOf(p.xloc, p.x));
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+            }
+            if (maxX < 0 || minX > W) continue;
             const pts: Array<[number, number]> = [];
-            for (const p of pl.points) {
+            for (let i = 0; i < rawPts.length; i += 1) {
+                const p = rawPts[i]!;
                 const y = yOf(p.price);
                 if (y === null) continue;
                 pts.push([xOf(this.logicalOf(p.xloc, p.x)), y]);
             }
             if (pts.length < 2) continue;
-            let minX = Infinity;
-            let maxX = -Infinity;
-            for (const p of pts) {
-                if (p[0] < minX) minX = p[0];
-                if (p[0] > maxX) maxX = p[0];
-            }
-            if (maxX < 0 || minX > W) continue;
 
             ctx.beginPath();
             if (pl.curved) this.curvedPath(ctx, pts, pl.closed);
@@ -433,6 +445,9 @@ export class DrawingSceneRenderer {
         const key = `${font} ${text}`;
         let cached = this.widthCache.get(key);
         if (cached === undefined) {
+            if (this.widthCache.size >= DrawingSceneRenderer.MAX_WIDTH_CACHE) {
+                this.widthCache.clear();
+            }
             ctx.font = font;
             cached = ctx.measureText(text).width;
             this.widthCache.set(key, cached);

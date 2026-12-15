@@ -118,6 +118,8 @@ export class AnchoredVwap extends Drawing {
     private cachedRange: { min: number; max: number } | null = null;
     /** Last computed time span (anchor bar … last bar), cached for `timeExtent()` culling. */
     private cachedExtent: { min: number; max: number } | null = null;
+    private seriesCacheKey = '';
+    private seriesCacheValue: VwapPoint[] | null = null;
 
     constructor(init: Partial<SerializedDrawing> & { paneId: string }) {
         super(init);
@@ -136,10 +138,18 @@ export class AnchoredVwap extends Drawing {
         if (!a) return null;
         const bars = proj.barsInRange?.(a.time, Number.POSITIVE_INFINITY) ?? null;
         if (!bars || bars.length < 1) return null;
+        const first = bars[0]!;
+        const last = bars[bars.length - 1]!;
+        const cacheKey = `${a.time}|${this.vwap.multiplier}|${bars.length}|${first.time}|${last.time}|${last.high}|${last.low}|${last.close}|${last.volume ?? 0}`;
+        if (cacheKey === this.seriesCacheKey && this.seriesCacheValue !== null) {
+            return this.seriesCacheValue;
+        }
         const pts = computeVwap(
             bars.map((b) => ({ time: b.time, high: b.high, low: b.low, close: b.close, volume: b.volume ?? 0 })),
             this.vwap.multiplier,
         );
+        this.seriesCacheKey = cacheKey;
+        this.seriesCacheValue = pts;
         if (pts && pts.length > 0) {
             let min = Infinity;
             let max = -Infinity;

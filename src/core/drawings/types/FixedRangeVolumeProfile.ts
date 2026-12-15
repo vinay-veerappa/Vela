@@ -155,11 +155,15 @@ function accumulateBar(rows: FrvpRow[], min: number, rowH: number, bar: FrvpBar)
     if (!(v > 0)) return;
     const n = rows.length;
     const side = bar.close >= bar.open ? 'up' : 'down';
-    const hit = new Set<number>();
-    for (const p of [bar.open, bar.high, bar.low, bar.close]) {
-        hit.add(clampIndex(Math.floor((p - min) / rowH), n));
-    }
-    for (const k of hit) rows[k]![side] += v;
+    const invRowH = 1 / rowH;
+    const k0 = clampIndex(Math.floor((bar.open - min) * invRowH), n);
+    const k1 = clampIndex(Math.floor((bar.high - min) * invRowH), n);
+    const k2 = clampIndex(Math.floor((bar.low - min) * invRowH), n);
+    const k3 = clampIndex(Math.floor((bar.close - min) * invRowH), n);
+    rows[k0]![side] += v;
+    if (k1 !== k0) rows[k1]![side] += v;
+    if (k2 !== k0 && k2 !== k1) rows[k2]![side] += v;
+    if (k3 !== k0 && k3 !== k1 && k3 !== k2) rows[k3]![side] += v;
 }
 
 /** POC index + max row total, or null when every row is empty. */
@@ -327,13 +331,37 @@ export class FixedRangeVolumeProfile extends Drawing {
         }));
     }
 
+    private computeCacheKey = '';
+    private computeCacheValue: FrvpCompute | null = null;
+
     /** Compute the profile (+ developing series when enabled), caching the price span for autoscale. */
     compute(proj: Projector): FrvpCompute | null {
-        const bars = this.barsInSpan(proj);
-        if (!bars) return null;
+        const a = this.anchors[0];
+        const b = this.anchors[1];
+        if (!a || !b) return null;
+        const from = Math.min(a.time, b.time);
+        const to = Math.max(a.time, b.time);
+        const raw = proj.barsInRange?.(from, to) ?? null;
+        if (!raw || raw.length < 1) return null;
         const s = this.frvp;
         const wantDev = s.showDevelopingPoc || s.showDevelopingVa;
+        const first = raw[0]!;
+        const last = raw[raw.length - 1]!;
+        const cacheKey = `${from}|${to}|${s.rows}|${s.valueAreaPct}|${wantDev ? 1 : 0}|${raw.length}|${first.time}|${last.time}|${last.open}|${last.high}|${last.low}|${last.close}|${last.volume ?? 0}`;
+        if (cacheKey === this.computeCacheKey && this.computeCacheValue !== null) {
+            return this.computeCacheValue;
+        }
+        const bars: FrvpBar[] = raw.map((bar) => ({
+            time: bar.time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume ?? 0,
+        }));
         const result = computeFixedRangeProfile(bars, s.rows, s.valueAreaPct / 100, wantDev);
+        this.computeCacheKey = cacheKey;
+        this.computeCacheValue = result;
         if (result) {
             const { profile } = result;
             this.cachedRange = {
