@@ -47,18 +47,39 @@ interface TableLayoutCacheEntry {
     plotWidth: number;
     paneHeight: number;
     fontFamily: string;
+    contentSig: string;
     layout: TableLayout | null;
 }
 
 const tableLayoutCache = new WeakMap<DrawingTable, TableLayoutCacheEntry>();
 
+function tableContentSig(t: DrawingTable): string {
+    let sig = `${t.rows}x${t.columns}|${t.borderWidth}|${t.frameWidth}`;
+    for (let i = 0; i < t.merges.length; i += 1) {
+        const m = t.merges[i]!;
+        sig += `|m:${m.startCol},${m.startRow},${m.endCol},${m.endRow}`;
+    }
+    for (let r = 0; r < t.cells.length; r += 1) {
+        const row = t.cells[r];
+        if (!row) continue;
+        for (let c = 0; c < row.length; c += 1) {
+            const cell = row[c];
+            if (!cell) continue;
+            sig += `|${r},${c}:${cell.text ?? ''}:${cell.textSize}:${cell.fontFamily}:${cell.bold ? 1 : 0}${cell.italic ? 1 : 0}:${cell.width ?? ''}:${cell.height ?? ''}:${cell.merged ? 1 : 0}`;
+        }
+    }
+    return sig;
+}
+
 function cachedLayoutTable(ctx: CanvasRenderingContext2D, t: DrawingTable, args: TablePaintArgs): TableLayout | null {
+    const contentSig = tableContentSig(t);
     const prev = tableLayoutCache.get(t);
     if (
         prev &&
         prev.plotWidth === args.plotWidth &&
         prev.paneHeight === args.paneHeight &&
-        prev.fontFamily === args.theme.fontFamily
+        prev.fontFamily === args.theme.fontFamily &&
+        prev.contentSig === contentSig
     ) {
         return prev.layout;
     }
@@ -67,6 +88,7 @@ function cachedLayoutTable(ctx: CanvasRenderingContext2D, t: DrawingTable, args:
         plotWidth: args.plotWidth,
         paneHeight: args.paneHeight,
         fontFamily: args.theme.fontFamily,
+        contentSig,
         layout,
     });
     return layout;

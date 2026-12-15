@@ -52,8 +52,8 @@ export class PriceAxisTickSource {
         if (format === 'none') return [];
         const pct = percentScaleFor(scene, pane);
         const height = pane.bounds.height;
+        if (!(height > 0)) return paneAxisTicks(pane.scale, height, pct, scene.priceMintick, format, scene.format);
         const fn = this.fn;
-        if (!fn || !(height > 0)) return paneAxisTicks(pane.scale, height, pct, scene.priceMintick, format, scene.format);
         const s = pane.scale;
         const m = this.memo.get(pane);
         const fontSize = scene.style.fontSize;
@@ -75,7 +75,7 @@ export class PriceAxisTickSource {
             return m.ticks;
         }
         const defaults = paneAxisTicks(s, height, pct, scene.priceMintick, format, scene.format);
-        const ticks = this.callHook(fn, scene, pane, coords, defaults, pct?.baseline, pct ? (pct.indexed ? 'indexed' : 'percent') : 'price');
+        const ticks = fn ? this.callHook(fn, scene, pane, coords, defaults, pct?.baseline, pct ? (pct.indexed ? 'indexed' : 'percent') : 'price') : defaults;
         this.memo.set(pane, {
             kind: pane.kind,
             min: s.min,

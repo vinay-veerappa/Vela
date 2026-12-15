@@ -18,18 +18,21 @@ export abstract class BrushStroke extends PathDrawing {
     }
 
     override bounds(proj: Projector): { x: number; y: number; w: number; h: number } | null {
-        const xs: number[] = [];
-        const ys: number[] = [];
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
         for (const a of this.anchors) {
             const y = proj.yOf(a.price, this.paneId);
             if (y == null) continue;
-            xs.push(proj.xOf(a.time));
-            ys.push(y);
+            const x = proj.xOf(a.time);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
         }
-        if (xs.length === 0) return null;
-        const x = Math.min(...xs);
-        const y = Math.min(...ys);
-        return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+        if (!Number.isFinite(minX)) return null;
+        return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
     }
 }
 

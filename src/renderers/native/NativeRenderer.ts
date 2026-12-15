@@ -2420,6 +2420,7 @@ export class NativeRenderer implements IChartRenderer {
             const i = this.scene.variableDuration ? -1 : closedBarIndex(this.bars, bar);
             if (i < 0) return;
             this.bars[i] = bar;
+            this.barsGeneration += 1;
         }
         this.scene.bars = this.bars;
         this.scheduler.invalidate(InvalidateLevel.Full);
@@ -5043,15 +5044,17 @@ export class NativeRenderer implements IChartRenderer {
         this.plotBackingHeight = bh;
         this.plotCssWidth = pw;
         this.plotCssHeight = ph;
+        const sw = `${pw}px`;
+        const sh = `${ph}px`;
         const size = (canvas: HTMLCanvasElement): void => {
-            canvas.width = bw;
-            canvas.height = bh;
-            canvas.style.width = `${pw}px`;
-            canvas.style.height = `${ph}px`;
+            if (canvas.width !== bw) canvas.width = bw;
+            if (canvas.height !== bh) canvas.height = bh;
+            if (canvas.style.width !== sw) canvas.style.width = sw;
+            if (canvas.style.height !== sh) canvas.style.height = sh;
         };
         const sizeCss = (canvas: HTMLCanvasElement): void => {
-            canvas.style.width = `${pw}px`;
-            canvas.style.height = `${ph}px`;
+            if (canvas.style.width !== sw) canvas.style.width = sw;
+            if (canvas.style.height !== sh) canvas.style.height = sh;
         };
         size(this.dataCanvas);
         size(this.backdropCanvas);

@@ -120,6 +120,23 @@ export class AnchoredVwap extends Drawing {
     private cachedExtent: { min: number; max: number } | null = null;
     private seriesCacheKey = '';
     private seriesCacheValue: VwapPoint[] | null = null;
+    /** Closed-prefix accumulator (`bars[0..N-2]`) for O(1) forming-bar tick updates. */
+    private prefixCache: {
+        key: string;
+        useVol: boolean;
+        cumW: number;
+        cumPV: number;
+        cumP2V: number;
+        prefixMin: number;
+        prefixMax: number;
+        points: VwapPoint[];
+    } | null = null;
+    private layoutCache: {
+        pts: VwapPoint[] | null;
+        lastSig: string;
+        projSig: string;
+        value: VwapLayout | null;
+    } | null = null;
 
     constructor(init: Partial<SerializedDrawing> & { paneId: string }) {
         super(init);
@@ -138,35 +155,111 @@ export class AnchoredVwap extends Drawing {
         if (!a) return null;
         const bars = proj.barsInRange?.(a.time, Number.POSITIVE_INFINITY) ?? null;
         if (!bars || bars.length < 1) return null;
+        const n = bars.length;
         const first = bars[0]!;
-        const last = bars[bars.length - 1]!;
-        const cacheKey = `${a.time}|${this.vwap.multiplier}|${bars.length}|${first.time}|${last.time}|${last.high}|${last.low}|${last.close}|${last.volume ?? 0}`;
+        const last = bars[n - 1]!;
+        const barGen = proj.barsKey?.split('|')[3] ?? '';
+        const mult = this.vwap.multiplier;
+        const lastVol = last.volume ?? 0;
+        const cacheKey = `${a.time}|${mult}|${barGen}|${n}|${first.time}|${last.time}|${last.high}|${last.low}|${last.close}|${lastVol}`;
         if (cacheKey === this.seriesCacheKey && this.seriesCacheValue !== null) {
             return this.seriesCacheValue;
         }
-        const pts = computeVwap(
-            bars.map((b) => ({ time: b.time, high: b.high, low: b.low, close: b.close, volume: b.volume ?? 0 })),
-            this.vwap.multiplier,
-        );
+
+        // O(1) incremental forming-bar path: reuse closed prefix `bars[0..n-2]` when unchanged.
+        const prevTime = n > 1 ? bars[n - 2]!.time : -1;
+        const prefixKey = `${a.time}|${mult}|${barGen}|${n}|${first.time}|${prevTime}`;
+        const p = this.prefixCache;
+        if (p && p.key === prefixKey && (p.useVol || !(lastVol > 0))) {
+            const tp = (last.high + last.low + last.close) / 3;
+            const w = p.useVol ? Math.max(0, lastVol) : 1;
+            const cumW = p.cumW + w;
+            const cumPV = p.cumPV + tp * w;
+            const cumP2V = p.cumP2V + tp * tp * w;
+            const mid = cumW > 0 ? cumPV / cumW : tp;
+            const variance = cumW > 0 ? Math.max(0, cumP2V / cumW - mid * mid) : 0;
+            const dev = Math.sqrt(variance) * mult;
+            const lastPt: VwapPoint = { time: last.time, mid, upper: mid + dev, lower: mid - dev };
+            p.points[n - 1] = lastPt;
+            this.seriesCacheKey = cacheKey;
+            this.seriesCacheValue = p.points;
+            this.cachedRange = {
+                min: Math.min(p.prefixMin, lastPt.lower),
+                max: Math.max(p.prefixMax, lastPt.upper),
+            };
+            this.cachedExtent = { min: p.points[0]!.time, max: lastPt.time };
+            return p.points;
+        }
+
+        // Full compute + capture prefix state at n - 1 for subsequent forming-bar ticks.
+        let totalVol = 0;
+        for (let i = 0; i < n; i += 1) {
+            const v = bars[i]!.volume ?? 0;
+            if (v > 0) totalVol += v;
+        }
+        const useVol = totalVol > 0;
+        let cumW = 0;
+        let cumPV = 0;
+        let cumP2V = 0;
+        let pCumW = 0;
+        let pCumPV = 0;
+        let pCumP2V = 0;
+        let prefixMin = Infinity;
+        let prefixMax = -Infinity;
+        let min = Infinity;
+        let max = -Infinity;
+        const pts: VwapPoint[] = new Array<VwapPoint>(n);
+        for (let i = 0; i < n; i += 1) {
+            const b = bars[i]!;
+            const tp = (b.high + b.low + b.close) / 3;
+            const w = useVol ? Math.max(0, b.volume ?? 0) : 1;
+            cumW += w;
+            cumPV += tp * w;
+            cumP2V += tp * tp * w;
+            const mid = cumW > 0 ? cumPV / cumW : tp;
+            const variance = cumW > 0 ? Math.max(0, cumP2V / cumW - mid * mid) : 0;
+            const dev = Math.sqrt(variance) * mult;
+            const upper = mid + dev;
+            const lower = mid - dev;
+            pts[i] = { time: b.time, mid, upper, lower };
+            if (lower < min) min = lower;
+            if (upper > max) max = upper;
+            if (i === n - 2) {
+                pCumW = cumW;
+                pCumPV = cumPV;
+                pCumP2V = cumP2V;
+                prefixMin = min;
+                prefixMax = max;
+            }
+        }
+        this.prefixCache = {
+            key: prefixKey,
+            useVol,
+            cumW: pCumW,
+            cumPV: pCumPV,
+            cumP2V: pCumP2V,
+            prefixMin,
+            prefixMax,
+            points: pts,
+        };
         this.seriesCacheKey = cacheKey;
         this.seriesCacheValue = pts;
-        if (pts && pts.length > 0) {
-            let min = Infinity;
-            let max = -Infinity;
-            for (const p of pts) {
-                if (p.lower < min) min = p.lower;
-                if (p.upper > max) max = p.upper;
-            }
-            this.cachedRange = { min, max };
-            this.cachedExtent = { min: pts[0]!.time, max: pts[pts.length - 1]!.time };
-        }
+        this.cachedRange = { min, max };
+        this.cachedExtent = { min: pts[0]!.time, max: pts[n - 1]!.time };
         return pts;
     }
 
-    /** Resolve the samples to pixel polylines for the painter + hit-test. */
+    /** Resolve the samples to pixel polylines for the painter + hit-test (memoized across pointermoves). */
     layout(proj: Projector): VwapLayout | null {
         const pts = this.series(proj);
-        if (!pts) return null;
+        if (!pts || pts.length === 0) return null;
+        const last = pts[pts.length - 1]!;
+        const lastSig = `${pts.length}|${last.time}|${last.mid}|${last.upper}|${last.lower}`;
+        const projSig = `${proj.xOf(0)}|${proj.xOf(86_400_000)}|${proj.yOf(100, this.paneId) ?? ''}|${proj.yOf(200, this.paneId) ?? ''}`;
+        const cached = this.layoutCache;
+        if (cached && cached.pts === pts && cached.lastSig === lastSig && cached.projSig === projSig) {
+            return cached.value;
+        }
         const mid: Array<[number, number]> = [];
         const upper: Array<[number, number]> = [];
         const lower: Array<[number, number]> = [];
@@ -180,7 +273,9 @@ export class AnchoredVwap extends Drawing {
             upper.push([x, uy]);
             lower.push([x, ly]);
         }
-        return mid.length > 0 ? { mid, upper, lower } : null;
+        const value = mid.length > 0 ? { mid, upper, lower } : null;
+        this.layoutCache = { pts, lastSig, projSig, value };
+        return value;
     }
 
     hitTest(px: number, py: number, proj: Projector, tol: number): boolean {
@@ -207,12 +302,24 @@ export class AnchoredVwap extends Drawing {
     bounds(proj: Projector): { x: number; y: number; w: number; h: number } | null {
         const L = this.layout(proj);
         if (!L) return null;
-        const pts = [...L.upper, ...L.lower];
-        const xs = pts.map((p) => p[0]);
-        const ys = pts.map((p) => p[1]);
-        const x = Math.min(...xs);
-        const y = Math.min(...ys);
-        return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const p of L.upper) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[1] > maxY) maxY = p[1];
+        }
+        for (const p of L.lower) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[1] > maxY) maxY = p[1];
+        }
+        if (!Number.isFinite(minX)) return null;
+        return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
     }
 
     priceRange(): { min: number; max: number } | null {
