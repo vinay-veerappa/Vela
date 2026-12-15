@@ -39,6 +39,8 @@ export class CachingDataFeed implements MarketDataFeed {
     /** Loads in flight, keyed by series + depth: charts loading the same series at once (a
      *  workspace's first boot, symbol- or timeframe-synced cells) share one request. */
     private readonly loadInflight = new Map<string, Promise<OHLCV[]>>();
+    /** Concurrent tail-refresh requests for the same series key share one upstream fetch. */
+    private readonly tailInflight = new Map<string, Promise<OHLCV[]>>();
     /** Live upstreams by series key, with the listeners riding each (see {@link subscribe}). */
     private readonly live = new Map<string, { listeners: Set<(bar: OHLCV) => void>; stop: Unsubscribe }>();
 
@@ -180,9 +182,18 @@ export class CachingDataFeed implements MarketDataFeed {
             range.from != null ? coveredFrom != null && coveredFrom <= range.from : range.limit == null || cached.length >= range.limit
         );
         if (covers && newest) {
-            const { bars: tail } = await this.fetchRange(cfg, { from: newest.time, to: range.to, limit: range.limit });
-            const closed = this.store.merge(key, dropForming(tail));
-            const full = attachForming(closed, tail[tail.length - 1]);
+            const tailFlightKey = `${key}|${newest.time}|${range.to ?? ''}|${range.limit ?? ''}`;
+            let tailFlight = this.tailInflight.get(tailFlightKey);
+            if (!tailFlight) {
+                tailFlight = this.fetchRange(cfg, { from: newest.time, to: range.to, limit: range.limit })
+                    .then(({ bars: tail }) => {
+                        const closed = this.store.merge(key, dropForming(tail));
+                        return attachForming(closed, tail[tail.length - 1]);
+                    })
+                    .finally(() => this.tailInflight.delete(tailFlightKey));
+                this.tailInflight.set(tailFlightKey, tailFlight);
+            }
+            const full = await tailFlight;
             let out = range.from != null ? full.filter((b) => b.time >= range.from!) : full;
             if (range.to != null) out = out.filter((b) => b.time <= range.to!);
             return out;
