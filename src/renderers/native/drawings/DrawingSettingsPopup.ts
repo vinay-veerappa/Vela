@@ -249,6 +249,7 @@ export class DrawingSettingsPopup {
     private menuOwner: HTMLElement | null = null;
     private theme: VelaTheme;
     private onClose: ((e?: PointerEvent) => void) | null = null;
+    private outsideTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(
         private readonly host: HTMLElement,
@@ -580,10 +581,19 @@ export class DrawingSettingsPopup {
         this.position(anchor);
         // Bubble phase (not capture): the chart canvas's pointerdown handler runs FIRST, so it can
         // claim a press on an off-body handle (e.g. an ellipse corner) before this dismiss deselects.
-        setTimeout(() => document.addEventListener('pointerdown', this.onOutside), 0);
+        if (this.outsideTimer !== null) clearTimeout(this.outsideTimer);
+        this.outsideTimer = setTimeout(() => {
+            this.outsideTimer = null;
+            if (!this.el) return;
+            document.addEventListener('pointerdown', this.onOutside);
+        }, 0);
     }
 
     close(keepPanel = false): void {
+        if (this.outsideTimer !== null) {
+            clearTimeout(this.outsideTimer);
+            this.outsideTimer = null;
+        }
         document.removeEventListener('pointerdown', this.onOutside);
         this.closeColorPopover();
         this.closeMenu();
