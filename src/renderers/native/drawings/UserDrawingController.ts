@@ -132,7 +132,8 @@ export class UserDrawingController implements IDrawingsRendererPort {
     /** Interleaved drawings mid-drag: painted on the top canvas, left out of their slice. */
     private lifted = new Set<string>();
     /** Cached slice canvases, keyed `paneId|beforeZ`, reused across frames to avoid churn. */
-    private readonly sliceCache = new Map<string, HTMLCanvasElement>();
+    private readonly sliceCache = new Map<string, { canvas: HTMLCanvasElement; rev: number; sig: string; theme: VelaTheme | null; drawings: Drawing[] }>();
+    private sliceContentRev = 0;
     /** Series boundaries per pane as of the last `prepareSlices` — lets a repaint between data
      *  frames split front/interleaved consistently instead of flickering a drawing onto the
      *  wrong layer for a frame. */
@@ -1213,6 +1214,7 @@ export class UserDrawingController implements IDrawingsRendererPort {
     }
 
     private invalidateSlices(): void {
+        this.sliceContentRev += 1;
         if (this.sliced.size > 0 || this.drawings.some((d) => this.isInterleaved(d))) this.deps.requestDataPaint();
     }
 
@@ -1241,13 +1243,46 @@ export class UserDrawingController implements IDrawingsRendererPort {
             this.sliced.add(d.id);
         }
         if (buckets.size > 0) this.deps.ensureCanvas?.();
+        const seriesLook = this.deps.seriesLook();
+        const lookSig = `${seriesLook.style}|${seriesLook.upColor}|${seriesLook.downColor}|${seriesLook.lineColor}`;
+        const x0 = proj.xOf(0);
+        const x1 = proj.xOf(86_400_000);
         for (const [key, { paneId, beforeZ, drawings }] of buckets) {
-            let canvas = this.sliceCache.get(key);
-            if (!canvas) {
-                canvas = document.createElement('canvas');
-                this.sliceCache.set(key, canvas);
+            let cached = this.sliceCache.get(key);
+            if (!cached) {
+                cached = {
+                    canvas: document.createElement('canvas'),
+                    rev: 0,
+                    sig: '',
+                    theme: null,
+                    drawings: [],
+                };
+                this.sliceCache.set(key, cached);
             }
-            if (canvas.width !== this.canvas.width || canvas.height !== this.canvas.height) {
+            const canvas = cached.canvas;
+            const sizeChanged = canvas.width !== this.canvas.width || canvas.height !== this.canvas.height;
+            let barDependent = false;
+            let selSig = '';
+            for (const d of drawings) {
+                if (this.selectedIds.has(d.id)) selSig += `${d.id},`;
+                if (d.type === 'anchored_vwap' || d.type === 'fixed_range_vp' || d.type === 'regression_trend' || d.type === 'magnifier') {
+                    barDependent = true;
+                }
+            }
+            const pr = proj.paneRect?.(paneId);
+            const sig = `${this.sliceContentRev}|${this.canvas.width}|${this.canvas.height}|${dpr}|${x0}|${x1}|${pr?.top ?? 0}|${pr?.height ?? 0}|${proj.yOf(100, paneId) ?? 0}|${proj.yOf(200, paneId) ?? 0}|${lookSig}|${this.hoveredId ?? ''}|${this.hoverPart ?? ''}|${selSig}`;
+            const sameDrawings =
+                cached.drawings.length === drawings.length &&
+                cached.drawings.every((d, idx) => d === drawings[idx]);
+
+            if (!barDependent && !sizeChanged && cached.rev > 0 && cached.theme === theme && cached.sig === sig && sameDrawings) {
+                const slices = out.get(paneId) ?? [];
+                slices.push({ beforeZ, canvas, rev: cached.rev });
+                out.set(paneId, slices);
+                continue;
+            }
+
+            if (sizeChanged) {
                 canvas.width = this.canvas.width;
                 canvas.height = this.canvas.height;
             }
@@ -1255,7 +1290,7 @@ export class UserDrawingController implements IDrawingsRendererPort {
             if (!sctx) continue;
             beginPlotFrame(sctx, dpr);
             sctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
-            this.painter.seriesLook = this.deps.seriesLook();
+            this.painter.seriesLook = seriesLook;
             this.painter.i18n = this.i18n();
             // The body only: handles and the shapes marked `front` paint on the top canvas.
             // A shape drawing still reads its selection and hover state here.
@@ -1265,14 +1300,18 @@ export class UserDrawingController implements IDrawingsRendererPort {
             } finally {
                 this.painter.bodyOnly = false;
             }
+            cached.rev += 1;
+            cached.sig = sig;
+            cached.theme = theme;
+            cached.drawings = drawings;
             const slices = out.get(paneId) ?? [];
-            slices.push({ beforeZ, canvas });
+            slices.push({ beforeZ, canvas, rev: cached.rev });
             out.set(paneId, slices);
         }
-        for (const [key, canvas] of [...this.sliceCache.entries()]) {
+        for (const [key, cached] of [...this.sliceCache.entries()]) {
             if (!buckets.has(key)) {
-                canvas.width = 0;
-                canvas.height = 0;
+                cached.canvas.width = 0;
+                cached.canvas.height = 0;
                 this.sliceCache.delete(key); // drop stale layers
             }
         }
@@ -1397,9 +1436,9 @@ export class UserDrawingController implements IDrawingsRendererPort {
         this.closeTextEditor();
         this.popup.destroy();
         this.toolbar.destroy();
-        for (const canvas of this.sliceCache.values()) {
-            canvas.width = 0;
-            canvas.height = 0;
+        for (const cached of this.sliceCache.values()) {
+            cached.canvas.width = 0;
+            cached.canvas.height = 0;
         }
         this.sliceCache.clear();
         this.seriesGwUnsub?.();

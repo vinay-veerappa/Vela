@@ -24,6 +24,15 @@ function symbolOf(key: string): string {
  * chart re-creation — that's the whole point: a fresh run for the same symbol
  * reuses these bars instead of re-downloading them.
  */
+const MAX_BARSTORE_SERIES_BARS = 50_000;
+
+function isStrictlySorted(bars: readonly OHLCV[]): boolean {
+    for (let i = 1; i < bars.length; i += 1) {
+        if (bars[i]!.time <= bars[i - 1]!.time) return false;
+    }
+    return true;
+}
+
 export class BarStore {
     private readonly series = new Map<string, OHLCV[]>();
     /** Earliest bar-open time fetched for a series — what the cache actually covers. */
@@ -57,11 +66,43 @@ export class BarStore {
 
     /** Merge `bars` into the series (dedup by time, incoming wins); keeps it sorted. Returns the merged set. */
     merge(key: string, bars: OHLCV[]): OHLCV[] {
-        if (bars.length === 0) return this.series.get(key) ?? [];
-        const byTime = new Map<number, OHLCV>();
-        for (const b of this.series.get(key) ?? []) byTime.set(b.time, b);
-        for (const b of bars) byTime.set(b.time, b);
-        const merged = [...byTime.values()].sort((a, b) => a.time - b.time);
+        const existing = this.series.get(key);
+        if (bars.length === 0) return existing ?? [];
+        let merged: OHLCV[];
+        if (!existing || existing.length === 0) {
+            if (isStrictlySorted(bars)) {
+                merged = bars.slice();
+            } else {
+                const byTime = new Map<number, OHLCV>();
+                for (const b of bars) byTime.set(b.time, b);
+                merged = [...byTime.values()].sort((a, b) => a.time - b.time);
+            }
+        } else if (isStrictlySorted(bars) && bars[0]!.time >= existing[existing.length - 1]!.time) {
+            // O(k) live tail update / append fast-path (avoids Map + full O(N log N) sort).
+            if (bars[0]!.time === existing[existing.length - 1]!.time) {
+                existing[existing.length - 1] = bars[0]!;
+                for (let i = 1; i < bars.length; i += 1) existing.push(bars[i]!);
+            } else {
+                for (let i = 0; i < bars.length; i += 1) existing.push(bars[i]!);
+            }
+            merged = existing;
+        } else if (isStrictlySorted(bars) && bars[bars.length - 1]!.time < existing[0]!.time) {
+            // O(N) historical backfill prepend fast-path.
+            merged = bars.concat(existing);
+        } else {
+            const byTime = new Map<number, OHLCV>();
+            for (const b of existing) byTime.set(b.time, b);
+            for (const b of bars) byTime.set(b.time, b);
+            merged = [...byTime.values()].sort((a, b) => a.time - b.time);
+        }
+        if (merged.length > MAX_BARSTORE_SERIES_BARS) {
+            merged = merged.slice(merged.length - MAX_BARSTORE_SERIES_BARS);
+            const oldest = merged[0]?.time;
+            if (oldest !== undefined) {
+                const prevCovered = this.coveredFrom.get(key);
+                if (prevCovered !== undefined && prevCovered < oldest) this.coveredFrom.set(key, oldest);
+            }
+        }
         this.series.set(key, merged);
         return merged;
     }

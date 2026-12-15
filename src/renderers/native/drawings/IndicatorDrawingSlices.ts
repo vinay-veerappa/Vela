@@ -44,10 +44,27 @@ interface SliceEntry {
  * Also collects the label + table-cell tooltip hit-rects (plot space) each frame —
  * painting moved off the chrome canvas / DOM, so the tooltip lookup lives here now.
  */
+interface CachedIndicatorSlice {
+    canvas: HTMLCanvasElement;
+    rev: number;
+    theme: VelaTheme | null;
+    geomSig: string;
+    setRefs: DrawingSet[];
+    tableRefs: DrawingTable[];
+    tips: LabelTipRegion[];
+}
+
+function sameRefs<T>(a: readonly T[], b: readonly T[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
+}
+
 export class IndicatorDrawingSlices {
     private readonly drawScene = new DrawingSceneRenderer({ timeToLogical: () => 0, barAt: () => null, theme: {} as VelaTheme });
-    /** Slice canvas cache, keyed `paneId|beforeZ` — same lifecycle as the user-drawing cache. */
-    private readonly sliceCache = new Map<string, HTMLCanvasElement>();
+    /** Slice canvas cache, keyed `paneId|beforeZ` — holds last paint signature + revision so
+     *  unchanged buckets skip `clearRect`, 2D redraw, and WebGL `texImage2D` uploads. */
+    private readonly sliceCache = new Map<string, CachedIndicatorSlice>();
     /** Tooltip hit-rects of every label drawn this frame, in plot coords (rebuilt per prepare). */
     private tips: LabelTipRegion[] = [];
 
@@ -60,7 +77,7 @@ export class IndicatorDrawingSlices {
         this.tips = [];
         const out = new Map<string, DrawingSlice[]>();
         if (ref.width === 0 || ref.height === 0) {
-            this.sliceCache.clear();
+            this.destroy();
             return out;
         }
         this.drawScene.setDeps({
@@ -73,6 +90,12 @@ export class IndicatorDrawingSlices {
         });
         const dpr = coords.dpr;
         const dataW = coords.width;
+        const lx0 = coords.logicalToX(0);
+        const lx1000 = coords.logicalToX(1000);
+        const barCount = scene.bars.length;
+        const firstBar = scene.bars[0];
+        const lastBar = barCount > 0 ? scene.bars[barCount - 1] : undefined;
+        const baseGeomSig = `${ref.width}|${ref.height}|${dpr}|${dataW}|${lx0}|${lx1000}|${barCount}|${firstBar?.time ?? 0}|${lastBar?.time ?? 0}`;
 
         // Bucket the models' drawing sets by `paneId|beforeZ`. Own models iterate in
         // ascending z (their relative stacking inside a shared canvas), force_overlay
@@ -108,12 +131,55 @@ export class IndicatorDrawingSlices {
         }
 
         for (const [key, { paneId, beforeZ, entries }] of buckets) {
-            let canvas = this.sliceCache.get(key);
-            if (!canvas) {
-                canvas = document.createElement('canvas');
-                this.sliceCache.set(key, canvas);
+            let cached = this.sliceCache.get(key);
+            if (!cached) {
+                cached = {
+                    canvas: document.createElement('canvas'),
+                    rev: 0,
+                    theme: null,
+                    geomSig: '',
+                    setRefs: [],
+                    tableRefs: [],
+                    tips: [],
+                };
+                this.sliceCache.set(key, cached);
             }
-            if (canvas.width !== ref.width || canvas.height !== ref.height) {
+            const setRefs: DrawingSet[] = [];
+            const tableRefs: DrawingTable[] = [];
+            let hasBarYloc = false;
+            let entrySig = baseGeomSig;
+            for (const e of entries) {
+                setRefs.push(e.set);
+                for (const t of e.tables) tableRefs.push(t);
+                if (!hasBarYloc) {
+                    for (const l of e.set.labels) {
+                        if (l.yloc === 'abovebar' || l.yloc === 'belowbar') { hasBarYloc = true; break; }
+                    }
+                }
+                const sc = e.pane.scale;
+                entrySig += `|${e.pane.bounds.top},${e.pane.bounds.height},${sc.min},${sc.max},${sc.mode},${e.indexOffset},${e.tables.length}`;
+            }
+            if (hasBarYloc && lastBar) entrySig += `|hl:${lastBar.high},${lastBar.low}`;
+
+            const canvas = cached.canvas;
+            const sizeChanged = canvas.width !== ref.width || canvas.height !== ref.height;
+            const unchanged =
+                !sizeChanged &&
+                cached.rev > 0 &&
+                cached.theme === theme &&
+                cached.geomSig === entrySig &&
+                sameRefs(cached.setRefs, setRefs) &&
+                sameRefs(cached.tableRefs, tableRefs);
+
+            if (unchanged) {
+                for (const r of cached.tips) this.tips.push(r);
+                const slices = out.get(paneId) ?? [];
+                slices.push({ beforeZ, canvas, rev: cached.rev });
+                out.set(paneId, slices);
+                continue;
+            }
+
+            if (sizeChanged) {
                 canvas.width = ref.width;
                 canvas.height = ref.height;
             }
@@ -121,15 +187,23 @@ export class IndicatorDrawingSlices {
             if (!ctx) continue;
             beginPlotFrame(ctx, dpr);
             ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
-            for (const e of entries) this.paintEntry(ctx, e, coords, dataW, theme);
+            const bucketTips: LabelTipRegion[] = [];
+            for (const e of entries) this.paintEntry(ctx, e, coords, dataW, theme, bucketTips);
+            for (const r of bucketTips) this.tips.push(r);
+            cached.rev += 1;
+            cached.theme = theme;
+            cached.geomSig = entrySig;
+            cached.setRefs = setRefs;
+            cached.tableRefs = tableRefs;
+            cached.tips = bucketTips;
             const slices = out.get(paneId) ?? [];
-            slices.push({ beforeZ, canvas });
+            slices.push({ beforeZ, canvas, rev: cached.rev });
             out.set(paneId, slices);
         }
-        for (const [key, canvas] of [...this.sliceCache.entries()]) {
+        for (const [key, cached] of [...this.sliceCache.entries()]) {
             if (!buckets.has(key)) {
-                canvas.width = 0;
-                canvas.height = 0;
+                cached.canvas.width = 0;
+                cached.canvas.height = 0;
                 this.sliceCache.delete(key); // drop stale layers
             }
         }
@@ -139,15 +213,22 @@ export class IndicatorDrawingSlices {
 
     /** Release cached slice canvases when the renderer unmounts. */
     destroy(): void {
-        for (const canvas of this.sliceCache.values()) {
-            canvas.width = 0;
-            canvas.height = 0;
+        for (const cached of this.sliceCache.values()) {
+            cached.canvas.width = 0;
+            cached.canvas.height = 0;
         }
         this.sliceCache.clear();
         this.tips = [];
     }
 
-    private paintEntry(ctx: CanvasRenderingContext2D, e: SliceEntry, coords: CoordinateSystem, dataW: number, theme: VelaTheme): void {
+    private paintEntry(
+        ctx: CanvasRenderingContext2D,
+        e: SliceEntry,
+        coords: CoordinateSystem,
+        dataW: number,
+        theme: VelaTheme,
+        tipsOut: LabelTipRegion[],
+    ): void {
         const { pane } = e;
         const paneTips: LabelTipRegion[] = [];
         ctx.save();
@@ -170,7 +251,7 @@ export class IndicatorDrawingSlices {
         ctx.restore();
         // Collect this entry's tooltip rects, shifted from pane space into plot space.
         for (const r of paneTips) {
-            this.tips.push({ ...r, top: r.top + pane.bounds.top, bottom: r.bottom + pane.bounds.top });
+            tipsOut.push({ ...r, top: r.top + pane.bounds.top, bottom: r.bottom + pane.bounds.top });
         }
     }
 

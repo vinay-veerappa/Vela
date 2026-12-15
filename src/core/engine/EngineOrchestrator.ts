@@ -170,6 +170,8 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
      *  event, gap-heal reconciliation, and `chart.data` stay on this plane; nothing synthetic
      *  is ever stored or emitted as data. */
     private rawBars: OHLCV[] = [];
+    /** Target bar depth for live session trimming (tracks loaded/backfilled depth; 0 when cleared). */
+    private sessionBarTarget = 0;
     /** The active price style's 1:1 bar transform (null ≡ raw view). */
     private barTransform: BarTransform | null = null;
     // ── chart-type data engines (SDK): one lazily-created engine per style id ──
@@ -1905,7 +1907,12 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
      * (identity when no transform), and hand the view to the renderer. Everything downstream
      * (engines via `getBars`, natives, visible-range presets) reads `this.bars` — the view.
      */
-    private setBarSeries(raw: OHLCV[], opts?: { preserveView?: boolean; clearing?: boolean }): void {
+    private setBarSeries(raw: OHLCV[], opts?: { preserveView?: boolean; clearing?: boolean; fromSessionTrim?: boolean }): void {
+        if (opts?.clearing) {
+            this.sessionBarTarget = 0;
+        } else if (!opts?.fromSessionTrim) {
+            this.sessionBarTarget = Math.max(this.config.market.bars ?? 500, raw.length);
+        }
         this.rawBars = raw;
         this.bars = this.barTransform ? this.barTransform.full(raw) : raw;
         this.renderer.setBars(this.bars, {
@@ -1949,6 +1956,21 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
             if (this.barTransform) {
                 viewBar = this.barTransform.next(bar, this.bars[this.bars.length - 1]);
                 this.bars.push(viewBar);
+            }
+            // Hysteresis session-length ceiling: prevent multi-day live tabs from growing
+            // rawBars / coords.times / worker streams unboundedly. Trims in one chunk so
+            // logical indices stay stable across normal ticks, preserving the viewport and
+            // triggering a clean worker stream restart over the trimmed window.
+            if (this.historyState !== 'backfill' && this.replayQueue === null && this.sessionBarTarget > 0) {
+                const target = Math.max(this.sessionBarTarget, 1000);
+                const slack = Math.max(256, Math.min(2000, Math.round(target * 0.15)));
+                if (this.rawBars.length >= target + slack) {
+                    const trimmed = this.rawBars.slice(this.rawBars.length - target);
+                    this.setBarSeries(trimmed, { preserveView: true, fromSessionTrim: true });
+                    this.events.emit('bar', bar);
+                    if (notify) this.notifySessionsBars('complete');
+                    return;
+                }
             }
         } else {
             this.reviseClosedBar(bar);
