@@ -73,7 +73,7 @@ export class IndicatorDrawingSlices {
      * canvas the slices must match pixel-for-pixel (the backend composites them 1:1).
      * Runs from the renderer's data paint, just before the backend composites the scene.
      */
-    prepare(scene: SceneGraph, coords: CoordinateSystem, theme: VelaTheme, ref: HTMLCanvasElement): Map<string, DrawingSlice[]> {
+    prepare(scene: SceneGraph, coords: CoordinateSystem, theme: VelaTheme, ref: HTMLCanvasElement, barsGeneration = 0): Map<string, DrawingSlice[]> {
         this.tips = [];
         const out = new Map<string, DrawingSlice[]>();
         if (ref.width === 0 || ref.height === 0) {
@@ -95,7 +95,7 @@ export class IndicatorDrawingSlices {
         const barCount = scene.bars.length;
         const firstBar = scene.bars[0];
         const lastBar = barCount > 0 ? scene.bars[barCount - 1] : undefined;
-        const baseGeomSig = `${ref.width}|${ref.height}|${dpr}|${dataW}|${lx0}|${lx1000}|${barCount}|${firstBar?.time ?? 0}|${lastBar?.time ?? 0}`;
+        const baseGeomSig = `${ref.width}|${ref.height}|${dpr}|${dataW}|${lx0}|${lx1000}|${barCount}|${firstBar?.time ?? 0}|${lastBar?.time ?? 0}|${barsGeneration}`;
 
         // Bucket the models' drawing sets by `paneId|beforeZ`. Own models iterate in
         // ascending z (their relative stacking inside a shared canvas), force_overlay
@@ -157,7 +157,7 @@ export class IndicatorDrawingSlices {
                     }
                 }
                 const sc = e.pane.scale;
-                entrySig += `|${e.pane.bounds.top},${e.pane.bounds.height},${sc.min},${sc.max},${sc.mode},${e.indexOffset},${e.tables.length}`;
+                entrySig += `|${e.pane.bounds.top},${e.pane.bounds.height},${sc.min},${sc.max},${sc.log ? 1 : 0},${sc.invert ? 1 : 0},${e.indexOffset},${e.tables.length}`;
             }
             if (hasBarYloc && lastBar) entrySig += `|hl:${lastBar.high},${lastBar.low}`;
 

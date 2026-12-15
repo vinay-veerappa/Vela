@@ -1265,7 +1265,19 @@ export class UserDrawingController implements IDrawingsRendererPort {
             let selSig = '';
             for (const d of drawings) {
                 if (this.selectedIds.has(d.id)) selSig += `${d.id},`;
-                if (d.type === 'anchored_vwap' || d.type === 'fixed_range_vp' || d.type === 'regression_trend' || d.type === 'magnifier') {
+                if (
+                    d.type === 'anchoredvwap' ||
+                    d.type === 'fixedrangevp' ||
+                    d.type === 'regressionchannel' ||
+                    d.type === 'magnifier' ||
+                    d.type === 'position' ||
+                    d.type === 'fairvaluegap' ||
+                    d.type === 'orderblock' ||
+                    d.type === 'liquidity' ||
+                    d.type === 'anchored_vwap' ||
+                    d.type === 'fixed_range_vp' ||
+                    d.type === 'regression_trend'
+                ) {
                     barDependent = true;
                 }
             }

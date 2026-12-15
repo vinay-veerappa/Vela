@@ -466,6 +466,17 @@ export class FixedRangeVolumeProfile extends Drawing {
         return result;
     }
 
+    private layoutCache: {
+        computed: FrvpCompute;
+        x0: number;
+        x1: number;
+        yMin: number;
+        yMax: number;
+        widthPct: number;
+        anchor: string;
+        value: FrvpLayout;
+    } | null = null;
+
     /** Resolve the compute to pixel geometry for the painter + hit-test. */
     layout(proj: Projector): FrvpLayout | null {
         const a = this.anchors[0];
@@ -478,6 +489,22 @@ export class FixedRangeVolumeProfile extends Drawing {
         const t1 = Math.max(a.time, b.time);
         const x0 = proj.xOf(t0);
         const x1 = proj.xOf(t1);
+        const yMin = proj.yOf(profile.min, this.paneId);
+        const yMax = proj.yOf(profile.min + profile.rows.length * profile.rowH, this.paneId);
+        if (yMin == null || yMax == null) return null;
+        const lc = this.layoutCache;
+        if (
+            lc &&
+            lc.computed === computed &&
+            lc.x0 === x0 &&
+            lc.x1 === x1 &&
+            lc.yMin === yMin &&
+            lc.yMax === yMax &&
+            lc.widthPct === this.frvp.widthPct &&
+            lc.anchor === this.frvp.anchor
+        ) {
+            return lc.value;
+        }
         const spanW = Math.abs(x1 - x0);
         const maxW = Math.max(1, (Math.min(100, Math.max(0, this.frvp.widthPct)) / 100) * spanW);
         const growRight = this.frvp.anchor === 'left';
@@ -506,7 +533,7 @@ export class FixedRangeVolumeProfile extends Drawing {
             return out;
         };
 
-        return {
+        const value: FrvpLayout = {
             x0: Math.min(x0, x1),
             x1: Math.max(x0, x1),
             anchorX,
@@ -521,6 +548,17 @@ export class FixedRangeVolumeProfile extends Drawing {
             developingVaHigh: toPoly(computed.developingVaHigh),
             developingVaLow: toPoly(computed.developingVaLow),
         };
+        this.layoutCache = {
+            computed,
+            x0,
+            x1,
+            yMin,
+            yMax,
+            widthPct: this.frvp.widthPct,
+            anchor: this.frvp.anchor,
+            value,
+        };
+        return value;
     }
 
     hitTest(px: number, py: number, proj: Projector, tol: number): boolean {

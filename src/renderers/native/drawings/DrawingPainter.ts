@@ -1,6 +1,7 @@
 import type { Drawing, Projector, DrawingStyle, DrawingShape, PositionTrade } from '../../../core/drawings';
 import { isTransparentStrokeColor } from '../../../core/drawings/style';
 import { paintShapes } from './ShapePainter';
+import { isDrawingOffscreenX } from './DrawingHitTester';
 import { createDrawing, shapeContext, reportDrawingError, usableShapes, MAX_EMBED_DEPTH, Box, SegmentDrawing, TrendLine, FibRatios, RadialFib, FibSpiral, GannSquare, GANN_SQUARE_ARCS, DedekindTessellation, MachFigure, MeasureBox, PositionTool, PatternDrawing, CalloutBase, Callout, Comment, PriceNote, Signpost, Note, PriceLabel, ArrowMark, GlyphStamp, RegressionChannel, AnchoredVwap, FixedRangeVolumeProfile, Magnifier, PriceActionZone, Liquidity, magnifierTimeframeLabel, lineSegmentIntersection, effectiveFillColor, VALID_FILL, INVALID_FILL, DEFAULT_DRAWING_COLOR } from '../../../core/drawings';
 import type { VelaTheme } from '../../../core/options';
 import { contrastColor, dashPattern, extendEndpoints, namedFontSize, labelLineHeight, TEXT_FRAME_INSET, TEXT_FRAME_RISE, uprightLineAngle } from '../../shared/drawing-geometry';
@@ -204,6 +205,7 @@ export class DrawingPainter {
         this.setTargets(targets);
         for (const d of drawings) {
             if (!d.visible) continue;
+            if (isDrawingOffscreenX(d, proj, 256)) continue;
             this.paintClipped(ctx, d, proj, () => this.paintOne(ctx, d, proj, theme));
         }
         this.targets = {};

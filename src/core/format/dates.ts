@@ -13,6 +13,8 @@ const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
 const DAY_MS = 86_400_000;
 
 const zoneParsers = new Map<string, Intl.DateTimeFormat | null>();
+const zoneOffsetCache = new Map<string, number>();
+const MAX_ZONE_OFFSET_CACHE = 2048;
 
 /**
  * The zone's offset from UTC at `ms`, in milliseconds (New York in winter: -5 h); 0 for
@@ -22,6 +24,10 @@ const zoneParsers = new Map<string, Intl.DateTimeFormat | null>();
  */
 export function zoneOffsetMs(ms: number, timeZone: string): number {
     if (!timeZone || timeZone === 'UTC') return 0;
+    const minuteBucket = Math.floor(ms / 60_000);
+    const cacheKey = `${timeZone}|${minuteBucket}`;
+    const cached = zoneOffsetCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     let dtf = zoneParsers.get(timeZone);
     if (dtf === undefined) {
         try {
@@ -42,10 +48,14 @@ export function zoneOffsetMs(ms: number, timeZone: string): number {
     }
     if (!dtf) return 0;
     try {
-        const parts = dtf.formatToParts(new Date(ms));
+        const probeMs = minuteBucket * 60_000;
+        const parts = dtf.formatToParts(new Date(probeMs));
         const get = (t: string): number => Number(parts.find((p) => p.type === t)?.value);
         const asUTC = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
-        return asUTC - ms;
+        const offset = asUTC - probeMs;
+        if (zoneOffsetCache.size >= MAX_ZONE_OFFSET_CACHE) zoneOffsetCache.clear();
+        zoneOffsetCache.set(cacheKey, offset);
+        return offset;
     } catch {
         return 0;
     }

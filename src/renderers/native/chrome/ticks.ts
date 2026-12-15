@@ -261,6 +261,15 @@ export function isTimeLabelWithinAxis(x: number, width: number): boolean {
     return x >= TIME_LABEL_EDGE_INSET && x <= width - TIME_LABEL_EDGE_INSET;
 }
 
+interface TimeTickCacheEntry {
+    coords: CoordinateSystem;
+    key: string;
+    ticks: TimeTick[];
+}
+
+const timeTickCache: TimeTickCacheEntry[] = [];
+const MAX_TIME_TICK_CACHE = 8;
+
 /** Shared time-tick selection for vertical gridlines and axis labels. */
 export function viewportTimeTicks(
     coords: CoordinateSystem,
@@ -270,34 +279,47 @@ export function viewportTimeTicks(
 ): TimeTick[] {
     const range = coords.visibleTimeRange();
     const { from, to } = range;
+    const firstBar = coords.logicalToTime(0);
+    const cacheKey = `${from}|${to}|${firstBar}|${coords.barInterval}|${coords.barCount}|${timeZone}|${target}|${fmt.locale}|${fmt.numberingSystem}`;
+    for (let i = 0; i < timeTickCache.length; i += 1) {
+        const e = timeTickCache[i]!;
+        if (e.coords === coords && e.key === cacheKey) return e.ticks;
+    }
     // The zone formatter reads whole seconds. Sample at the same precision to keep midnight exact.
     const midpoint = Math.floor((from + to) / (2 * SEC)) * SEC;
     const offset = tzOffsetMs(midpoint, displayZone(timeZone, coords.barInterval));
-    const firstBar = coords.logicalToTime(0);
     const inGap = (time: number) => coords.isInCompressedGap(time);
     const ticks = timeTickCandidates(from, to, target, offset, firstBar, inGap);
     const format = (tick: TimeTickCandidate) => formatTimeTick(tick, offset, fmt);
-    if (coords.barInterval <= 0 || coords.barInterval >= DAY) return ticks.map(format);
-
-    const gridTicks = target === DEFAULT_TIME_TICK_TARGET
-        ? ticks
-        : timeTickCandidates(from, to, DEFAULT_TIME_TICK_TARGET, offset, firstBar, inGap);
-    const ordinaryDate = (tick: TimeTickCandidate) => tick.unit === 'day' && new Date(tick.time + offset).getUTCDate() !== 1;
-    const replacements = coalescedGapDates(coords, gridTicks, ordinaryDate, offset, range);
-    if (replacements.size === 0) return ticks.map(format);
-
-    // The grid and axis share the replacement in affected gaps. Each keeps its own
-    // tick density everywhere else, including gaps with no repeated dates.
-    const selected = ticks.filter((tick) => !ordinaryDate(tick) || !inGap(tick.time) ||
-        !replacements.has(Math.floor(coords.timeToLogical(tick.time)))).map(format);
-    for (const date of replacements.values()) {
-        if (selected.some((tick) => tick.time === date.time)) continue;
-        const axisDate = ticks.find((tick) => tick.time === date.time);
-        const tick = format(axisDate ?? date);
-        if (!axisDate || inGap(date.time)) tick.gapDate = true;
-        selected.push(tick);
+    let result: TimeTick[];
+    if (coords.barInterval <= 0 || coords.barInterval >= DAY) {
+        result = ticks.map(format);
+    } else {
+        const gridTicks = target === DEFAULT_TIME_TICK_TARGET
+            ? ticks
+            : timeTickCandidates(from, to, DEFAULT_TIME_TICK_TARGET, offset, firstBar, inGap);
+        const ordinaryDate = (tick: TimeTickCandidate) => tick.unit === 'day' && new Date(tick.time + offset).getUTCDate() !== 1;
+        const replacements = coalescedGapDates(coords, gridTicks, ordinaryDate, offset, range);
+        if (replacements.size === 0) {
+            result = ticks.map(format);
+        } else {
+            // The grid and axis share the replacement in affected gaps. Each keeps its own
+            // tick density everywhere else, including gaps with no repeated dates.
+            const selected = ticks.filter((tick) => !ordinaryDate(tick) || !inGap(tick.time) ||
+                !replacements.has(Math.floor(coords.timeToLogical(tick.time)))).map(format);
+            for (const date of replacements.values()) {
+                if (selected.some((tick) => tick.time === date.time)) continue;
+                const axisDate = ticks.find((tick) => tick.time === date.time);
+                const tick = format(axisDate ?? date);
+                if (!axisDate || inGap(date.time)) tick.gapDate = true;
+                selected.push(tick);
+            }
+            result = selected.sort((a, b) => a.time - b.time);
+        }
     }
-    return selected.sort((a, b) => a.time - b.time);
+    if (timeTickCache.length >= MAX_TIME_TICK_CACHE) timeTickCache.shift();
+    timeTickCache.push({ coords, key: cacheKey, ticks: result });
+    return result;
 }
 
 function coalescedGapDates(
