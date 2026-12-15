@@ -43,9 +43,38 @@ interface TableLayout {
  * indicator's interleave slice and follow the object-tree stacking; cell tooltips
  * survive as hit-rects appended to `tips` (pane space — the caller shifts them).
  */
+interface TableLayoutCacheEntry {
+    plotWidth: number;
+    paneHeight: number;
+    fontFamily: string;
+    layout: TableLayout | null;
+}
+
+const tableLayoutCache = new WeakMap<DrawingTable, TableLayoutCacheEntry>();
+
+function cachedLayoutTable(ctx: CanvasRenderingContext2D, t: DrawingTable, args: TablePaintArgs): TableLayout | null {
+    const prev = tableLayoutCache.get(t);
+    if (
+        prev &&
+        prev.plotWidth === args.plotWidth &&
+        prev.paneHeight === args.paneHeight &&
+        prev.fontFamily === args.theme.fontFamily
+    ) {
+        return prev.layout;
+    }
+    const layout = layoutTable(ctx, t, args);
+    tableLayoutCache.set(t, {
+        plotWidth: args.plotWidth,
+        paneHeight: args.paneHeight,
+        fontFamily: args.theme.fontFamily,
+        layout,
+    });
+    return layout;
+}
+
 export function paintTable(ctx: CanvasRenderingContext2D, t: DrawingTable, args: TablePaintArgs, tips: LabelTipRegion[]): void {
     if (!tableHasContent(t)) return;
-    const layout = layoutTable(ctx, t, args);
+    const layout = cachedLayoutTable(ctx, t, args);
     if (!layout || layout.w <= 0 || layout.h <= 0) return;
 
     const fw = t.frameColor && t.frameWidth > 0 ? t.frameWidth : 0;

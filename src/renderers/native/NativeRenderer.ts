@@ -1520,9 +1520,22 @@ export class NativeRenderer implements IChartRenderer {
         for (const pane of this.scene.panes.values()) pane.scale = { ...pane.scaleTarget };
         this.modelAlpha = 0; // indicators stay hidden until the candles finish
         const start = performance.now();
+        // Reuse one shallow working copy and only interpolate the visible bar window
+        // instead of allocating/cloning all N historical OHLCV objects at 60fps.
+        const revealed = real.slice();
         const step = (now: number): void => {
             const p = Math.min(1, (now - start) / duration);
-            this.scene.bars = p >= 1 ? real : real.map((b, i) => this.revealCandle(b, i, p, n, style));
+            if (p >= 1) {
+                this.scene.bars = real;
+            } else {
+                const vr = this.coords.visibleLogicalRange();
+                const i0 = Math.max(0, Math.floor(vr.from) - 2);
+                const i1 = Math.min(n - 1, Math.ceil(vr.to) + 2);
+                for (let i = i0; i <= i1; i += 1) {
+                    revealed[i] = this.revealCandle(real[i]!, i, p, n, style);
+                }
+                this.scene.bars = revealed;
+            }
             this.paintData();
             if (p < 1) {
                 this.introRaf = requestAnimationFrame(step);

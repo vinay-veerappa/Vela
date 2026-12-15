@@ -3637,19 +3637,35 @@ function modelToValuePatch(model: IndicatorModel): ValuePatch {
             // ALWAYS stated, `[]` included: the renderer keeps colors a delta omits, and they are
             // index-aligned to the bars, so a stale set would slide onto whatever bar now holds its index.
             series.push({ seriesId: s.id, kind: 'bars', bars: s.bars, barColors: s.barColors ?? [] });
-            // An empty slot is a bar the series has no candle for (index alignment keeps it).
-            for (const b of s.bars) {
-                if (!b) continue;
-                if (b.time < from) from = b.time;
-                if (b.time > to) to = b.time;
+            // O(1) bounds on ascending time series: find first and last non-null bar.
+            const bars = s.bars;
+            let firstT = Number.POSITIVE_INFINITY;
+            let lastT = 0;
+            for (let i = 0; i < bars.length; i += 1) {
+                const b = bars[i];
+                if (b) { firstT = b.time; break; }
             }
+            for (let i = bars.length - 1; i >= 0; i -= 1) {
+                const b = bars[i];
+                if (b) { lastT = b.time; break; }
+            }
+            if (firstT < from) from = firstT;
+            if (lastT > to) to = lastT;
         } else if (isLineLikeSeries(s)) {
             series.push({ seriesId: s.id, kind: 'points', points: s.points });
-            for (const p of s.points) {
-                if (!p) continue;
-                if (p.time < from) from = p.time;
-                if (p.time > to) to = p.time;
+            const pts = s.points;
+            let firstT = Number.POSITIVE_INFINITY;
+            let lastT = 0;
+            for (let i = 0; i < pts.length; i += 1) {
+                const p = pts[i];
+                if (p) { firstT = p.time; break; }
             }
+            for (let i = pts.length - 1; i >= 0; i -= 1) {
+                const p = pts[i];
+                if (p) { lastT = p.time; break; }
+            }
+            if (firstT < from) from = firstT;
+            if (lastT > to) to = lastT;
         }
     }
     return {

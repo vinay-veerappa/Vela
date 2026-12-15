@@ -313,6 +313,8 @@ export class ChromeRenderer {
     }
 
     destroy(): void {
+        this.markIcons.clear();
+        this.drawScene.clearCache();
         this.canvas = null;
         this.ctx = null;
     }
@@ -338,6 +340,8 @@ export class ChromeRenderer {
         ctx.beginPath();
         ctx.rect(0, 0, dataW, pane.bounds.height);
         ctx.clip();
+        const vr = coords.visibleLogicalRange();
+        const padBars = Math.max(5, Math.ceil(150 / Math.max(1, coords.barSpacing)));
         renderTradeMarkers(
             ctx,
             trades,
@@ -356,6 +360,8 @@ export class ChromeRenderer {
             // Half the candle BODY width (bodies take ~0.8 of the pitch), so the
             // fill-price ticks hug the bar's edges at every zoom.
             Math.max(1.5, coords.bodySpacing() * 0.4),
+            Math.floor(vr.from) - padBars,
+            Math.ceil(vr.to) + padBars,
         );
         ctx.restore();
     }

@@ -562,28 +562,36 @@ export class InputsUI {
     private renderRowValues(row: LegendRow): void {
         if (!this.rowValuesShown(row) || row.plotValues.length === 0 || row.highlighted) {
             row.valuesEl.style.display = 'none';
-            row.valuesEl.replaceChildren();
             return;
         }
         // Inline values in a block (not flex items), so a readout cut at the plot edge ends in
         // an ellipsis rather than a clipped number that reads as a different value.
         row.valuesEl.style.display = 'block';
-        row.valuesEl.replaceChildren();
-        // Each value is a left-to-right isolate, so a sign stays in front of its number in a
-        // right-to-left page. The gap sits on an outer span that follows the page: a logical
-        // margin resolves against its element's own direction, and only the page's puts it
-        // between neighbouring values.
-        row.plotValues.forEach((v, i) => {
-            const span = document.createElement('span');
-            span.style.color = v.color;
-            if (i > 0) span.style.marginInlineStart = `${LEGEND_VALUES_GAP_PX}px`;
-            const value = document.createElement('span');
-            value.dir = 'ltr';
-            value.style.unicodeBidi = 'isolate';
-            value.textContent = v.value;
-            span.appendChild(value);
-            row.valuesEl.appendChild(span);
-        });
+        // Reuse existing outer/inner <span> pairs in-place to avoid destroying and recreating
+        // DOM nodes on every hovered bar change during crosshair scrubbing.
+        const count = row.plotValues.length;
+        const container = row.valuesEl;
+        while (container.childNodes.length > count) {
+            container.lastChild!.remove();
+        }
+        for (let i = 0; i < count; i += 1) {
+            const v = row.plotValues[i]!;
+            let outer = container.childNodes[i] as HTMLSpanElement | undefined;
+            let inner: HTMLSpanElement;
+            if (!outer) {
+                outer = document.createElement('span');
+                if (i > 0) outer.style.marginInlineStart = `${LEGEND_VALUES_GAP_PX}px`;
+                inner = document.createElement('span');
+                inner.dir = 'ltr';
+                inner.style.unicodeBidi = 'isolate';
+                outer.appendChild(inner);
+                container.appendChild(outer);
+            } else {
+                inner = outer.firstChild as HTMLSpanElement;
+            }
+            if (outer.style.color !== v.color) outer.style.color = v.color;
+            if (inner.textContent !== v.value) inner.textContent = v.value;
+        }
     }
 
     // ── legend move/merge (menu + drag) ─────────────────────────────────────

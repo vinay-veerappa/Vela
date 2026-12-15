@@ -60,7 +60,9 @@ export class Canvas2dBackend implements IRenderBackend {
         // forward), so they paint through the visible right whitespace too.
         const s1 = Math.max(i1, Math.ceil(vr.to));
 
-        const barColorMap = mergeBarColors(scene.indicators);
+        const minBarTime = scene.bars[i0]?.time ?? -Infinity;
+        const maxBarTime = scene.bars[i1]?.time ?? Infinity;
+        const barColorMap = mergeBarColors(scene.indicators, minBarTime, maxBarTime);
         const panes = scene.orderedPanes();
 
         // Session highlights + the grid paint on the renderer's BACKDROP canvas, below
@@ -694,11 +696,20 @@ export class Canvas2dBackend implements IRenderBackend {
         ctx.lineWidth = Math.max(1, s.style.width);
         ctx.lineJoin = 'round';
         setDash(ctx, s.style.lineStyle);
-        // Per-segment stroke so a varying per-point color renders natively
-        // (no series split). The segment entering point i takes point i's color.
+        // Batch contiguous same-color segments into a single beginPath/stroke
+        // so uniform-color plots draw in 1 stroke() instead of 1 per bar, while
+        // per-point color changes cleanly flush and start a new colored run.
         let prevX = 0;
         let prevY = 0;
         let have = false;
+        let activeColor: string | null = null;
+        let pathOpen = false;
+        const flush = (): void => {
+            if (pathOpen) {
+                ctx.stroke();
+                pathOpen = false;
+            }
+        };
         for (let i = Math.max(1, i0 - 1); i <= i1; i += 1) {
             const p = s.points[i - off];
             const pv = s.points[i - 1 - off];
@@ -712,20 +723,32 @@ export class Canvas2dBackend implements IRenderBackend {
                 prevX = coords.logicalToX(i - 1);
                 prevY = coords.priceToY(pv.value, pane.scale, pane.bounds);
             }
-            ctx.strokeStyle = p.color ?? s.style.color;
-            ctx.beginPath();
-            ctx.moveTo(prevX, prevY);
+            const color = p.color ?? s.style.color;
+            if (color !== activeColor) {
+                flush();
+                activeColor = color;
+                ctx.strokeStyle = color;
+                ctx.beginPath();
+                pathOpen = true;
+                ctx.moveTo(prevX, prevY);
+            } else if (!pathOpen) {
+                ctx.beginPath();
+                pathOpen = true;
+                ctx.moveTo(prevX, prevY);
+            } else if (!have) {
+                ctx.moveTo(prevX, prevY);
+            }
             if (step) {
                 ctx.lineTo(x, prevY);
                 ctx.lineTo(x, y);
             } else {
                 ctx.lineTo(x, y);
             }
-            ctx.stroke();
             prevX = x;
             prevY = y;
             have = true;
         }
+        flush();
         setDash(ctx, 'solid');
     }
 
@@ -944,7 +967,7 @@ function findPoints(model: IndicatorModel, seriesId: string): LineLikeSeries['po
 
 const EMPTY_BARCOLORS: ReadonlyMap<number, string> = new Map();
 
-function mergeBarColors(indicators: Map<string, IndicatorModel>): ReadonlyMap<number, string> {
+function mergeBarColors(indicators: Map<string, IndicatorModel>, minTime = -Infinity, maxTime = Infinity): ReadonlyMap<number, string> {
     // Common case (no barcolor() anywhere) → shared empty map, no per-frame alloc.
     let any = false;
     for (const m of indicators.values()) {
@@ -955,8 +978,26 @@ function mergeBarColors(indicators: Map<string, IndicatorModel>): ReadonlyMap<nu
     }
     if (!any) return EMPTY_BARCOLORS;
     const map = new Map<number, string>();
+    const bounded = Number.isFinite(minTime) && Number.isFinite(maxTime);
     for (const m of indicators.values()) {
-        if (m.barColors) for (const bc of m.barColors) map.set(bc.time, bc.color);
+        const list = m.barColors;
+        if (!list || list.length === 0) continue;
+        let start = 0;
+        if (bounded && list.length > 32) {
+            let lo = 0;
+            let hi = list.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (list[mid]!.time < minTime) lo = mid + 1;
+                else hi = mid;
+            }
+            start = lo;
+        }
+        for (let i = start; i < list.length; i += 1) {
+            const bc = list[i]!;
+            if (bounded && bc.time > maxTime) break;
+            if (!bounded || bc.time >= minTime) map.set(bc.time, bc.color);
+        }
     }
     return map;
 }

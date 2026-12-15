@@ -205,10 +205,12 @@ export function renderTradeMarkers(
     text: TradeMarkerTextStyle,
     width: number,
     barHalfPx: number,
+    visibleFrom = -Infinity,
+    visibleTo = Infinity,
 ): void {
     if (trades.length === 0) return;
     const lineH = lineHeightOf(text.fontSize);
-    const stacks = stacksFor(trades, state, deps, -Infinity, Infinity, lineH);
+    const stacks = stacksFor(trades, state, deps, visibleFrom, visibleTo, lineH);
     if (stacks.length === 0) return;
     ctx.save();
     ctx.font = `${text.fontSize}px ${text.fontFamily}`;

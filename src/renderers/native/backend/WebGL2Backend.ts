@@ -341,7 +341,9 @@ export class WebGL2Backend implements IRenderBackend {
         gl.enable(gl.BLEND);
         gl.enable(gl.SCISSOR_TEST);
 
-        const barColorMap = mergeBarColors(scene.indicators);
+        const minBarTime = scene.bars[i0]?.time ?? -Infinity;
+        const maxBarTime = scene.bars[i1]?.time ?? Infinity;
+        const barColorMap = mergeBarColors(scene.indicators, minBarTime, maxBarTime);
         const panes = scene.orderedPanes();
         const liveSlices = new Set<HTMLCanvasElement>();
         for (const pane of panes) {
@@ -1114,10 +1116,14 @@ export class WebGL2Backend implements IRenderBackend {
         const w = Math.max(1, s.style.width);
         const hw = w / 2;
         const pattern = DASH[s.style.lineStyle] ?? null;
-        // Round joins/caps for solid straight lines only — the butt-capped segments otherwise leave a
-        // hard notch/kink at every vertex (visible when zoomed in). Dashed + step keep their corners.
-        const rounded = !pattern && !step;
-        const segs = joinSegments(hw);
+        // Round joins/caps for solid thick straight lines only — on <=1.5px lines a sub-pixel
+        // butt-cap notch is invisible, and skipping per-vertex circle fans cuts WebGL vertices ~10x.
+        const rounded = !pattern && !step && w > 1.5;
+        const segs = rounded ? joinSegments(hw) : 0;
+        const baseColorStr = s.style.color;
+        const baseColor = parseColor(baseColorStr);
+        let lastColorStr = baseColorStr;
+        let lastColor = baseColor;
         let have = false;
         for (let i = Math.max(1, i0 - 1); i <= i1; i += 1) {
             const p = s.points[i - off];
@@ -1127,7 +1133,13 @@ export class WebGL2Backend implements IRenderBackend {
             const y = coords.priceToY(p.value, pane.scale, pane.bounds);
             const px = coords.logicalToX(i - 1);
             const py = coords.priceToY(pv.value, pane.scale, pane.bounds);
-            const c = parseColor(p.color ?? s.style.color);
+            const colorStr = p.color ?? baseColorStr;
+            let c = lastColor;
+            if (colorStr !== lastColorStr) {
+                lastColorStr = colorStr;
+                lastColor = colorStr === baseColorStr ? baseColor : parseColor(colorStr);
+                c = lastColor;
+            }
             if (step) {
                 b.dashedSeg(px, py, x, py, w, c, pattern);
                 b.dashedSeg(x, py, x, y, w, c, pattern);
@@ -1135,7 +1147,11 @@ export class WebGL2Backend implements IRenderBackend {
                 b.dashedSeg(px, py, x, y, w, c, pattern);
             }
             if (rounded) {
-                if (!have) b.circle(px, py, hw, parseColor(pv.color ?? s.style.color), segs); // cap at a run's start
+                if (!have) {
+                    const pvColorStr = pv.color ?? baseColorStr;
+                    const pvColor = pvColorStr === lastColorStr ? lastColor : (pvColorStr === baseColorStr ? baseColor : parseColor(pvColorStr));
+                    b.circle(px, py, hw, pvColor, segs); // cap at a run's start
+                }
                 b.circle(x, y, hw, c, segs); // round join at this vertex (cap at a run's end)
             }
             have = true;
@@ -1294,7 +1310,7 @@ function findPoints(model: IndicatorModel, seriesId: string): LineLikeSeries['po
 
 const EMPTY_BARCOLORS: ReadonlyMap<number, string> = new Map();
 
-function mergeBarColors(indicators: Map<string, IndicatorModel>): ReadonlyMap<number, string> {
+function mergeBarColors(indicators: Map<string, IndicatorModel>, minTime = -Infinity, maxTime = Infinity): ReadonlyMap<number, string> {
     let any = false;
     for (const m of indicators.values()) {
         if (m.barColors && m.barColors.length > 0) {
@@ -1304,8 +1320,26 @@ function mergeBarColors(indicators: Map<string, IndicatorModel>): ReadonlyMap<nu
     }
     if (!any) return EMPTY_BARCOLORS;
     const map = new Map<number, string>();
+    const bounded = Number.isFinite(minTime) && Number.isFinite(maxTime);
     for (const m of indicators.values()) {
-        if (m.barColors) for (const bc of m.barColors) map.set(bc.time, bc.color);
+        const list = m.barColors;
+        if (!list || list.length === 0) continue;
+        let start = 0;
+        if (bounded && list.length > 32) {
+            let lo = 0;
+            let hi = list.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (list[mid]!.time < minTime) lo = mid + 1;
+                else hi = mid;
+            }
+            start = lo;
+        }
+        for (let i = start; i < list.length; i += 1) {
+            const bc = list[i]!;
+            if (bounded && bc.time > maxTime) break;
+            if (!bounded || bc.time >= minTime) map.set(bc.time, bc.color);
+        }
     }
     return map;
 }

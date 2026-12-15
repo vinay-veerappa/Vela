@@ -6,9 +6,12 @@
 
 /** Median spacing between consecutive bar times — robust to gaps/missing bars. */
 export function medianInterval(times: readonly number[]): number {
-    if (times.length < 2) return 0;
+    const n = times.length;
+    if (n < 2) return 0;
     const diffs: number[] = [];
-    for (let i = 1; i < times.length; i += 1) {
+    // Sample up to ~256 evenly strided consecutive gaps on large histories (O(1) vs O(N log N) sort).
+    const stride = n > 257 ? Math.floor((n - 1) / 256) : 1;
+    for (let i = 1; i < n; i += stride) {
         const d = times[i]! - times[i - 1]!;
         if (d > 0) diffs.push(d);
     }
