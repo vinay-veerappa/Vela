@@ -333,6 +333,17 @@ export class FixedRangeVolumeProfile extends Drawing {
 
     private computeCacheKey = '';
     private computeCacheValue: FrvpCompute | null = null;
+    /** Closed-prefix (`raw[0..N-2]`) profile snapshot for O(R) forming-bar tick updates. */
+    private prefixCache: {
+        key: string;
+        min: number;
+        max: number;
+        rowH: number;
+        rows: FrvpRow[];
+        developingPoc: FrvpDevelopingPoint[];
+        developingVaHigh: FrvpDevelopingPoint[];
+        developingVaLow: FrvpDevelopingPoint[];
+    } | null = null;
 
     /** Compute the profile (+ developing series when enabled), caching the price span for autoscale. */
     compute(proj: Projector): FrvpCompute | null {
@@ -343,14 +354,62 @@ export class FixedRangeVolumeProfile extends Drawing {
         const to = Math.max(a.time, b.time);
         const raw = proj.barsInRange?.(from, to) ?? null;
         if (!raw || raw.length < 1) return null;
+        const n = raw.length;
         const s = this.frvp;
         const wantDev = s.showDevelopingPoc || s.showDevelopingVa;
         const first = raw[0]!;
-        const last = raw[raw.length - 1]!;
-        const cacheKey = `${from}|${to}|${s.rows}|${s.valueAreaPct}|${wantDev ? 1 : 0}|${raw.length}|${first.time}|${last.time}|${last.open}|${last.high}|${last.low}|${last.close}|${last.volume ?? 0}`;
+        const last = raw[n - 1]!;
+        const barGen = proj.barsKey?.split('|')[3] ?? '';
+        const lastVol = last.volume ?? 0;
+        const cacheKey = `${from}|${to}|${s.rows}|${s.valueAreaPct}|${wantDev ? 1 : 0}|${barGen}|${n}|${first.time}|${last.time}|${last.open}|${last.high}|${last.low}|${last.close}|${lastVol}`;
         if (cacheKey === this.computeCacheKey && this.computeCacheValue !== null) {
             return this.computeCacheValue;
         }
+
+        const vaFrac = s.valueAreaPct / 100;
+        const prevTime = n > 1 ? raw[n - 2]!.time : -1;
+        const prefixKey = `${from}|${to}|${s.rows}|${s.valueAreaPct}|${wantDev ? 1 : 0}|${barGen}|${n}|${first.time}|${prevTime}`;
+        const pc = this.prefixCache;
+
+        // O(R) forming-bar fast-path: when the last bar stays within the closed prefix's
+        // price span, clone the R closed rows and accumulate ONLY the forming bar once.
+        if (
+            pc &&
+            pc.key === prefixKey &&
+            (!(lastVol > 0) || (last.low >= pc.min && last.high <= pc.max))
+        ) {
+            const rows: FrvpRow[] = pc.rows.map((r) => ({ price: r.price, up: r.up, down: r.down }));
+            const lastBar: FrvpBar = {
+                time: last.time,
+                open: last.open,
+                high: last.high,
+                low: last.low,
+                close: last.close,
+                volume: lastVol,
+            };
+            accumulateBar(rows, pc.min, pc.rowH, lastBar);
+            const pocInfo = findPoc(rows);
+            if (pocInfo) {
+                const { poc, maxTotal } = pocInfo;
+                const { vaFrom, vaTo } = growValueArea(rows, poc, vaFrac);
+                const profile: FrvpProfile = { rows, rowH: pc.rowH, min: pc.min, maxTotal, poc, vaFrom, vaTo };
+                const developingPoc = wantDev
+                    ? [...pc.developingPoc, { time: last.time, price: rows[poc]!.price + pc.rowH / 2 }]
+                    : [];
+                const developingVaHigh = wantDev
+                    ? [...pc.developingVaHigh, { time: last.time, price: rows[vaTo]!.price + pc.rowH }]
+                    : [];
+                const developingVaLow = wantDev
+                    ? [...pc.developingVaLow, { time: last.time, price: rows[vaFrom]!.price }]
+                    : [];
+                const result: FrvpCompute = { profile, developingPoc, developingVaHigh, developingVaLow };
+                this.computeCacheKey = cacheKey;
+                this.computeCacheValue = result;
+                this.cachedRange = { min: profile.min, max: profile.min + profile.rowH * profile.rows.length };
+                return result;
+            }
+        }
+
         const bars: FrvpBar[] = raw.map((bar) => ({
             time: bar.time,
             open: bar.open,
@@ -359,7 +418,7 @@ export class FixedRangeVolumeProfile extends Drawing {
             close: bar.close,
             volume: bar.volume ?? 0,
         }));
-        const result = computeFixedRangeProfile(bars, s.rows, s.valueAreaPct / 100, wantDev);
+        const result = computeFixedRangeProfile(bars, s.rows, vaFrac, wantDev);
         this.computeCacheKey = cacheKey;
         this.computeCacheValue = result;
         if (result) {
@@ -368,6 +427,41 @@ export class FixedRangeVolumeProfile extends Drawing {
                 min: profile.min,
                 max: profile.min + profile.rowH * profile.rows.length,
             };
+            // Snapshot closed prefix (`bars[0..n-2]`) when the forming bar did not strictly widen
+            // the price span beyond the closed prefix, enabling O(R) updates on subsequent ticks.
+            if (n > 1) {
+                let pMin = Infinity;
+                let pMax = -Infinity;
+                for (let i = 0; i < n - 1; i += 1) {
+                    const bar = bars[i]!;
+                    if (!(bar.volume > 0)) continue;
+                    if (bar.low < pMin) pMin = bar.low;
+                    if (bar.high > pMax) pMax = bar.high;
+                }
+                if (Number.isFinite(pMin) && pMin === profile.min && pMax === profile.min + profile.rowH * profile.rows.length) {
+                    const pRows: FrvpRow[] = Array.from({ length: profile.rows.length }, (_, k) => ({
+                        price: profile.min + k * profile.rowH,
+                        up: 0,
+                        down: 0,
+                    }));
+                    for (let i = 0; i < n - 1; i += 1) accumulateBar(pRows, profile.min, profile.rowH, bars[i]!);
+                    const hasLastDev = wantDev && result.developingPoc.length > 0 && result.developingPoc[result.developingPoc.length - 1]!.time === last.time;
+                    this.prefixCache = {
+                        key: prefixKey,
+                        min: pMin,
+                        max: pMax,
+                        rowH: profile.rowH,
+                        rows: pRows,
+                        developingPoc: hasLastDev ? result.developingPoc.slice(0, -1) : result.developingPoc,
+                        developingVaHigh: hasLastDev ? result.developingVaHigh.slice(0, -1) : result.developingVaHigh,
+                        developingVaLow: hasLastDev ? result.developingVaLow.slice(0, -1) : result.developingVaLow,
+                    };
+                } else {
+                    this.prefixCache = null;
+                }
+            } else {
+                this.prefixCache = null;
+            }
         }
         return result;
     }

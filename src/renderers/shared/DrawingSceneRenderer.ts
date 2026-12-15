@@ -258,9 +258,12 @@ export class DrawingSceneRenderer {
         }
         for (const lf of this.set.linefills) {
             if (!lf.color) continue;
-            const xs = [lf.line1.x1, lf.line1.x2, lf.line2.x1, lf.line2.x2].map((x, i) => this.logicalOf(i < 2 ? lf.line1.xloc : lf.line2.xloc, x));
+            const x1 = this.logicalOf(lf.line1.xloc, lf.line1.x1);
+            const x2 = this.logicalOf(lf.line1.xloc, lf.line1.x2);
+            const x3 = this.logicalOf(lf.line2.xloc, lf.line2.x1);
+            const x4 = this.logicalOf(lf.line2.xloc, lf.line2.x2);
             const lfExt: DrawingExtend = lf.line1.extend !== 'none' || lf.line2.extend !== 'none' ? 'both' : 'none';
-            if (!visible(Math.min(...xs), Math.max(...xs), lfExt)) continue;
+            if (!visible(Math.min(x1, x2, x3, x4), Math.max(x1, x2, x3, x4), lfExt)) continue;
             fold(lf.line1.y1);
             fold(lf.line1.y2);
             fold(lf.line2.y1);
@@ -268,8 +271,14 @@ export class DrawingSceneRenderer {
         }
         for (const pl of this.set.polylines) {
             if (pl.points.length < 2) continue;
-            const xs = pl.points.map((p) => this.logicalOf(p.xloc, p.x));
-            if (!visible(Math.min(...xs), Math.max(...xs), 'none')) continue;
+            let plMinX = Infinity;
+            let plMaxX = -Infinity;
+            for (const p of pl.points) {
+                const lx = this.logicalOf(p.xloc, p.x);
+                if (lx < plMinX) plMinX = lx;
+                if (lx > plMaxX) plMaxX = lx;
+            }
+            if (!visible(plMinX, plMaxX, 'none')) continue;
             for (const p of pl.points) fold(p.price);
         }
         let aboveMargin = 0;
