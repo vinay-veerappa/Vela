@@ -805,11 +805,15 @@ export class NativeRenderer implements IChartRenderer {
             this.scheduler?.invalidate(InvalidateLevel.Light);
         } else if (type.endsWith('-pending')) {
             // The loading protocol of an SDK layer channel: `<id>-pending` = ranges still on their way.
-            this.scene.nativePending.set(type.slice(0, -'-pending'.length), (data as ReadonlyArray<readonly [number, number]> | undefined) ?? []);
+            const key = type.slice(0, -'-pending'.length);
+            const ranges = data as ReadonlyArray<readonly [number, number]> | undefined;
+            if (!ranges || ranges.length === 0) this.scene.nativePending.delete(key);
+            else this.scene.nativePending.set(key, ranges);
             this.scheduler?.invalidate(InvalidateLevel.Light);
         } else {
             // A generic SDK layer channel (chart-type data engines push here via host.pushData).
-            this.scene.nativeData.set(type, data);
+            if (data === undefined) this.scene.nativeData.delete(type);
+            else this.scene.nativeData.set(type, data);
             this.scheduler?.invalidate(InvalidateLevel.Light);
         }
     }
@@ -4553,6 +4557,8 @@ export class NativeRenderer implements IChartRenderer {
         const i = this.extLayers.findIndex((l) => l.owner === indicatorId);
         if (i < 0) return;
         const [l] = this.extLayers.splice(i, 1);
+        this.scene.nativeData.delete(l!.channel);
+        this.scene.nativePending.delete(l!.channel);
         l!.instance.destroy?.();
         this.releaseCanvas(l!.canvas);
         l!.canvas.remove();

@@ -2450,7 +2450,10 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
         record?.session?.stop();
         // A native added hidden and never started (a restored ledger entry) has nothing
         // to tear down — and its `stop()` may not expect to run without a context.
-        if (record?.native) this.stopNativeInstance(record.native);
+        if (record?.native) {
+            this.stopNativeInstance(record.native);
+            this.renderer.setNativeData?.(this.nativeChannel(record), undefined);
+        }
         this.handles.delete(id);
         if (record?.renderHandle) this.renderer.removeIndicator(record.renderHandle);
         const paneId = record?.model?.paneId;
