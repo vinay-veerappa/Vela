@@ -141,7 +141,7 @@ export class WebGL2Backend implements IRenderBackend {
     private readonly glowBatch = new Batch();
     /** One texture per user-drawing interleave layer, keyed by its (stable, reused) canvas;
      *  re-uploaded every data frame — the layer repaints with the scene. */
-    private readonly sliceTex = new Map<HTMLCanvasElement, WebGLTexture>();
+    private readonly sliceTex = new Map<HTMLCanvasElement, { tex: WebGLTexture; rev: number; w: number; h: number }>();
     /** Reused per-frame tracker of active slice canvases (avoids per-frame Set allocation). */
     private readonly liveSlices = new Set<HTMLCanvasElement>();
 
@@ -383,7 +383,7 @@ export class WebGL2Backend implements IRenderBackend {
             const drawSlicesUpTo = (z: number): void => {
                 for (; si < slices.length && slices[si]!.beforeZ <= z; si += 1) {
                     flush();
-                    if (this.drawSliceTexture(gl, slices[si]!.canvas)) liveSlices.add(slices[si]!.canvas);
+                    if (this.drawSliceTexture(gl, slices[si]!.canvas, slices[si]!.rev)) liveSlices.add(slices[si]!.canvas);
                 }
             };
             // z-order within the batch (painter's): bg, then the candles + each indicator's
@@ -464,9 +464,9 @@ export class WebGL2Backend implements IRenderBackend {
         // Drop textures whose layer disappeared this frame (the canvas cache in the drawings
         // controller prunes the same way, so this stays a handful of entries).
         if (this.sliceTex.size > 0) {
-            for (const [cv, tex] of this.sliceTex) {
+            for (const [cv, entry] of this.sliceTex) {
                 if (!liveSlices.has(cv)) {
-                    gl.deleteTexture(tex);
+                    gl.deleteTexture(entry.tex);
                     this.sliceTex.delete(cv);
                 }
             }
@@ -566,13 +566,14 @@ export class WebGL2Backend implements IRenderBackend {
      *  the framebuffer holds premultiplied pixels, see mount) and draw it as a fullscreen quad
      *  through the screen pipeline. The pane scissor is already set, so it clips to the pane.
      *  Returns false when the screen pipeline can't compile — the layer is skipped, not fatal. */
-    private drawSliceTexture(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): boolean {
+    private drawSliceTexture(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement, rev?: number): boolean {
         if (!this.ensureScreenPipeline() || !this.screenProgram) return false;
-        let tex = this.sliceTex.get(canvas) ?? null;
-        if (!tex) {
-            tex = gl.createTexture();
+        let entry = this.sliceTex.get(canvas) ?? null;
+        if (!entry) {
+            const tex = gl.createTexture();
             if (!tex) return false;
-            this.sliceTex.set(canvas, tex);
+            entry = { tex, rev: -1, w: -1, h: -1 };
+            this.sliceTex.set(canvas, entry);
             gl.bindTexture(gl.TEXTURE_2D, tex);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -580,12 +581,22 @@ export class WebGL2Backend implements IRenderBackend {
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         }
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas); // fresh pixels — the layer repaints with the scene
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        const needsUpload =
+            rev === undefined ||
+            entry.rev !== rev ||
+            entry.w !== canvas.width ||
+            entry.h !== canvas.height;
+        if (needsUpload) {
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            entry.rev = rev ?? -1;
+            entry.w = canvas.width;
+            entry.h = canvas.height;
+        }
         gl.useProgram(this.screenProgram);
         gl.bindVertexArray(this.quadVao);
         gl.uniform1i(this.uTex, 0);
@@ -643,7 +654,7 @@ export class WebGL2Backend implements IRenderBackend {
             if (this.screenProgram) gl.deleteProgram(this.screenProgram);
             if (this.quadVbo) gl.deleteBuffer(this.quadVbo);
             if (this.quadVao) gl.deleteVertexArray(this.quadVao);
-            for (const tex of this.sliceTex.values()) gl.deleteTexture(tex);
+            for (const entry of this.sliceTex.values()) gl.deleteTexture(entry.tex);
             this.sliceTex.clear();
             this.liveSlices.clear();
             this.deleteFbos(gl);

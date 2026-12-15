@@ -64,6 +64,8 @@ export interface DrawingSlice {
     beforeZ: number;
     /** Plot-sized, dpr-scaled canvas holding just this layer's drawings. */
     canvas: HTMLCanvasElement;
+    /** Monotonic paint revision for this canvas; WebGL skips `texImage2D` when unchanged. */
+    rev?: number;
 }
 
 /**

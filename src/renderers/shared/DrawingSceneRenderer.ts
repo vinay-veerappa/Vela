@@ -48,18 +48,74 @@ export interface DrawingSetSource {
     linefills?: DrawingLinefill[];
 }
 
+interface DrawingSetMemo {
+    lines: DrawingLine[] | undefined;
+    linesLen: number;
+    boxes: DrawingBox[] | undefined;
+    boxesLen: number;
+    labels: DrawingLabel[] | undefined;
+    labelsLen: number;
+    polylines: DrawingPolyline[] | undefined;
+    polylinesLen: number;
+    linefills: DrawingLinefill[] | undefined;
+    linefillsLen: number;
+    own: DrawingSet | null;
+    overlay: DrawingSet | null;
+}
+
+const modelDrawingSetCache = new WeakMap<DrawingSetSource, DrawingSetMemo>();
+
 /** A model's Pine drawings routed ONE way: its own pane (`overlay` false) or forced onto
  *  the price pane (`overlay` true, Pine's `force_overlay`) — every consumer of a model's
- *  drawings splits along this same seam. */
+ *  drawings splits along this same seam. Memoized per model by array identity + length so
+ *  autoscale and slice prepare share the exact same sets with zero per-frame allocations. */
 export function modelDrawingSet(m: DrawingSetSource, overlay: boolean): DrawingSet {
+    const lines = m.lines;
+    const boxes = m.boxes;
+    const labels = m.labels;
+    const polylines = m.polylines;
+    const linefills = m.linefills;
+    const linesLen = lines?.length ?? 0;
+    const boxesLen = boxes?.length ?? 0;
+    const labelsLen = labels?.length ?? 0;
+    const polylinesLen = polylines?.length ?? 0;
+    const linefillsLen = linefills?.length ?? 0;
+
+    let memo = modelDrawingSetCache.get(m);
+    if (
+        !memo ||
+        memo.lines !== lines || memo.linesLen !== linesLen ||
+        memo.boxes !== boxes || memo.boxesLen !== boxesLen ||
+        memo.labels !== labels || memo.labelsLen !== labelsLen ||
+        memo.polylines !== polylines || memo.polylinesLen !== polylinesLen ||
+        memo.linefills !== linefills || memo.linefillsLen !== linefillsLen
+    ) {
+        memo = {
+            lines, linesLen,
+            boxes, boxesLen,
+            labels, labelsLen,
+            polylines, polylinesLen,
+            linefills, linefillsLen,
+            own: null,
+            overlay: null,
+        };
+        modelDrawingSetCache.set(m, memo);
+    }
+
+    const cached = overlay ? memo.overlay : memo.own;
+    if (cached) return cached;
+
     const want = (d: { overlay?: boolean }): boolean => Boolean(d.overlay) === overlay;
-    return {
-        lines: (m.lines ?? []).filter(want),
-        boxes: (m.boxes ?? []).filter(want),
-        labels: (m.labels ?? []).filter(want),
-        polylines: (m.polylines ?? []).filter(want),
-        linefills: (m.linefills ?? []).filter(want),
+    const built: DrawingSet = {
+        lines: linesLen ? lines!.filter(want) : [],
+        boxes: boxesLen ? boxes!.filter(want) : [],
+        labels: labelsLen ? labels!.filter(want) : [],
+        polylines: polylinesLen ? polylines!.filter(want) : [],
+        linefills: linefillsLen ? linefills!.filter(want) : [],
     };
+    if (overlay) memo.overlay = built;
+    else memo.own = built;
+    return built;
 }
 
 /** True when the set draws nothing at all. */
