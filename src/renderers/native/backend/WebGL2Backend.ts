@@ -336,11 +336,17 @@ export class WebGL2Backend implements IRenderBackend {
         gl.clear(gl.COLOR_BUFFER_BIT);
 
         const n = coords.barCount;
-        if (n === 0) return;
+        if (n === 0) {
+            this.pruneSliceTextures(gl, null);
+            return;
+        }
         const vr = coords.visibleLogicalRange();
         const i0 = Math.max(0, Math.floor(vr.from));
         const i1 = Math.min(n - 1, Math.ceil(vr.to));
-        if (i1 < i0) return;
+        if (i1 < i0) {
+            this.pruneSliceTextures(gl, null);
+            return;
+        }
         // Indicator series and fills may carry points past the last bar (a plot shifted
         // forward), so they paint through the visible right whitespace too.
         const s1 = Math.max(i1, Math.ceil(vr.to));
@@ -463,15 +469,8 @@ export class WebGL2Backend implements IRenderBackend {
         gl.disable(gl.SCISSOR_TEST);
         // Drop textures whose layer disappeared this frame (the canvas cache in the drawings
         // controller prunes the same way, so this stays a handful of entries).
-        if (this.sliceTex.size > 0) {
-            for (const [cv, entry] of this.sliceTex) {
-                if (!liveSlices.has(cv)) {
-                    gl.deleteTexture(entry.tex);
-                    this.sliceTex.delete(cv);
-                }
-            }
-            liveSlices.clear();
-        }
+        this.pruneSliceTextures(gl, liveSlices);
+        liveSlices.clear();
 
         // Build the glow program on first use: it's compiled in initGL only when glow starts > 0,
         // so a runtime toggle (off → on) must compile it lazily here — otherwise the bloom never
@@ -560,6 +559,16 @@ export class WebGL2Backend implements IRenderBackend {
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindVertexArray(null);
+    }
+
+    private pruneSliceTextures(gl: WebGL2RenderingContext, liveSlices: ReadonlySet<HTMLCanvasElement> | null): void {
+        if (this.sliceTex.size === 0) return;
+        for (const [cv, entry] of this.sliceTex) {
+            if (!liveSlices || !liveSlices.has(cv)) {
+                gl.deleteTexture(entry.tex);
+                this.sliceTex.delete(cv);
+            }
+        }
     }
 
     /** Composite one user-drawing interleave layer: upload its canvas (premultiplied, y-flipped —

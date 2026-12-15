@@ -744,12 +744,20 @@ export class Statusline {
         return `${this.readout} ${text.join(' ')}`.replace(/\d/g, '0');
     }
 
+    /** Pooled OHLC readout cells to avoid recreating 8 DOM elements on every tick / crosshair move. */
+    private ohlcPool: Array<{ label: string; span: HTMLSpanElement; b: HTMLElement }> = [];
+    private ohlcPoolSig = '';
+
     /** Write the value readout for the current bar at the current ladder level. */
     private renderValues(): void {
         const bar = this.hoverBar ?? this.lastBar;
         if (!bar) {
-            this.ohlcEl.replaceChildren();
-            this.changeEl.textContent = '';
+            if (this.ohlcPool.length > 0 || this.ohlcEl.childNodes.length > 0) {
+                this.ohlcPool = [];
+                this.ohlcPoolSig = '';
+                this.ohlcEl.replaceChildren();
+            }
+            if (this.changeEl.textContent !== '') this.changeEl.textContent = '';
             return;
         }
         const dp = this.priceDecimals ?? decimalsFor(bar.close);
@@ -763,22 +771,33 @@ export class Statusline {
         const price = (v: number): string =>
             !Number.isFinite(v) ? EM_DASH : format ? format.price(v, { decimals: dp, mintick: this.mintick, grouping: true, surface: 'statusLine' }) : v.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
         const percent = (v: number): string => (format ? format.percent(v, { surface: 'statusLine' }) : `${v >= 0 ? '+' : '-'}${Math.abs(v).toFixed(2)}%`);
-        const cell = (k: string, v: number) => {
-            const s = doc.createElement('span');
-            if (k) s.append(`${k} `);
-            const b = doc.createElement('b');
-            b.dir = 'ltr';
-            b.textContent = price(v);
-            b.style.color = ink;
-            s.appendChild(b);
-            return s;
-        };
         // Bar-shaped styles read out all four values at the full level and just the close
         // below it; a one-line style (line/area/baseline) plots a single series, so its
         // readout is that value — the close — at every level. The minimal level keeps the
         // percent delta alone.
         const { level } = this.layout;
-        this.ohlcEl.replaceChildren(...readoutCells(level, this.readout, this.i18n).map((c) => cell(c.label, bar[c.key])));
+        const cells = readoutCells(level, this.readout, this.i18n);
+        let sig = '';
+        for (let i = 0; i < cells.length; i += 1) sig += `${i ? '|' : ''}${cells[i]!.label}`;
+        if (sig !== this.ohlcPoolSig || this.ohlcPool.length !== cells.length) {
+            this.ohlcPool = cells.map((c) => {
+                const span = doc.createElement('span');
+                if (c.label) span.append(`${c.label} `);
+                const b = doc.createElement('b');
+                b.dir = 'ltr';
+                span.appendChild(b);
+                return { label: c.label, span, b };
+            });
+            this.ohlcPoolSig = sig;
+            this.ohlcEl.replaceChildren(...this.ohlcPool.map((p) => p.span));
+        }
+        for (let i = 0; i < cells.length; i += 1) {
+            const c = cells[i]!;
+            const slot = this.ohlcPool[i]!;
+            const txt = price(bar[c.key]);
+            if (slot.b.textContent !== txt) slot.b.textContent = txt;
+            if (slot.b.style.color !== ink) slot.b.style.color = ink;
+        }
         let change = '';
         if (Number.isFinite(bar.open) && Number.isFinite(bar.close) && bar.open !== 0) {
             const diff = bar.close - bar.open;
@@ -786,8 +805,9 @@ export class Statusline {
             const signed = (diff >= 0 ? '+' : '') + price(diff);
             change = level === 'minimal' ? pct : textOf(this.i18n, CHANGE_TEXT, { change: signed, percent: pct });
         }
-        this.changeEl.textContent = change;
-        this.changeEl.dataset.dir = up ? 'up' : 'down';
-        this.changeEl.style.color = ink;
+        if (this.changeEl.textContent !== change) this.changeEl.textContent = change;
+        const dir = up ? 'up' : 'down';
+        if (this.changeEl.dataset.dir !== dir) this.changeEl.dataset.dir = dir;
+        if (this.changeEl.style.color !== ink) this.changeEl.style.color = ink;
     }
 }

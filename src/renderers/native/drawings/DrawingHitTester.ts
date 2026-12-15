@@ -8,6 +8,41 @@ export function inPlot(x: number, y: number, proj: Projector): boolean {
     return x >= 0 && y >= 0 && x <= proj.width && y <= proj.height;
 }
 
+const CULLABLE_BOUNDED_TYPES = new Set([
+    'box',
+    'anchoredvwap',
+    'fixedrangevp',
+    'regressionchannel',
+    'freehand',
+    'highlighter',
+    'polyline',
+    'path',
+    'triangle',
+    'rotatedrect',
+    'position',
+    'fairvaluegap',
+    'orderblock',
+    'liquidity',
+]);
+
+/** Conservative horizontal viewport cull for bounded, non-extended user drawings. */
+export function isDrawingOffscreenX(d: Drawing, proj: Projector, padPx: number): boolean {
+    if (!CULLABLE_BOUNDED_TYPES.has(d.type)) return false;
+    const anyD = d as unknown as Record<string, unknown>;
+    const style = anyD.style as Record<string, unknown> | undefined;
+    if (anyD.extendLeft || anyD.extendRight || anyD.extend || style?.extendLeft || style?.extendRight) {
+        return false;
+    }
+    const ext = d.timeExtent();
+    if (!ext || !Number.isFinite(ext.min) || !Number.isFinite(ext.max)) return false;
+    const x0 = proj.xOf(ext.min);
+    const x1 = proj.xOf(ext.max);
+    if (!Number.isFinite(x0) || !Number.isFinite(x1)) return false;
+    const lo = x0 < x1 ? x0 : x1;
+    const hi = x0 < x1 ? x1 : x0;
+    return hi < -padPx || lo > proj.width + padPx;
+}
+
 /**
  * The topmost drawing whose body is within `tol` px of (x,y), searching front→back
  * (highest z first). Hidden drawings are skipped. `drawings` is expected in ascending
@@ -28,6 +63,7 @@ export function topDrawingAt(
         // let an invisible body swallow presses meant for the visible pane underneath.
         const rect = proj.paneRect?.(d.paneId);
         if (rect && rect.height <= 0) continue;
+        if (isDrawingOffscreenX(d, proj, tol + 64)) continue;
         if (d.hitTest(x, y, proj, tol)) return d;
     }
     return null;

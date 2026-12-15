@@ -37,6 +37,8 @@ export function bandEdgeSlot(logical: number): number {
 export class BackdropRenderer {
     private canvas: HTMLCanvasElement | null = null;
     private ctx: CanvasRenderingContext2D | null = null;
+    private lastSig = '';
+    private lastTheme: VelaTheme | null = null;
 
     /** `axisTicks` is shared with the chrome layer, so gridlines and price labels agree. */
     constructor(private readonly axisTicks = new PriceAxisTickSource()) {}
@@ -44,11 +46,15 @@ export class BackdropRenderer {
     mount(canvas: HTMLCanvasElement): void {
         this.canvas = canvas;
         this.ctx = canvas.getContext('2d');
+        this.lastSig = '';
+        this.lastTheme = null;
     }
 
     destroy(): void {
         this.canvas = null;
         this.ctx = null;
+        this.lastSig = '';
+        this.lastTheme = null;
     }
 
     /** Paint one frame: highlight bands first, gridlines on top (the order they had inside
@@ -59,14 +65,37 @@ export class BackdropRenderer {
         if (!ctx || !canvas) return;
 
         const dpr = coords.dpr;
+        const n = coords.barCount;
+        const vr = n > 0 ? coords.visibleLogicalRange() : null;
+        const hasVisibleData = vr !== null && Math.min(n - 1, Math.ceil(vr.to)) >= Math.max(0, Math.floor(vr.from));
+        const { gridVert, gridHorz } = scene.style;
+        const panes = scene.orderedPanes();
+        const sessions = scene.sessionHighlightBands();
+        const firstTime = n > 0 ? coords.logicalToTime(0) : 0;
+        const lastTime = n > 0 ? coords.logicalToTime(n - 1) : 0;
+        let sig = `${canvas.width}|${canvas.height}|${dpr}|${coords.width}|${coords.height}|${gridAlpha}|${scene.showGrid ? 1 : 0}|${gridVert.visible ? 1 : 0}|${gridVert.color ?? ''}|${gridHorz.visible ? 1 : 0}|${gridHorz.color ?? ''}|${scene.timezone}|${hasVisibleData ? 1 : 0}|${n}|${firstTime}|${lastTime}|${coords.barInterval}|${coords.logicalToX(0)}|${coords.logicalToX(1000)}|s${sessions.length}|h${scene.highlights.length}`;
+        for (const p of panes) {
+            sig += `|${p.id},${p.collapsed ? 1 : 0},${p.bounds.top},${p.bounds.height},${p.scale.min},${p.scale.max},${p.scale.log ? 1 : 0},${p.scale.invert ? 1 : 0}`;
+        }
+        if (sessions.length > 0) {
+            const s0 = sessions[0]!;
+            const sN = sessions[sessions.length - 1]!;
+            sig += `|sb:${s0.from},${s0.to},${s0.color},${sN.from},${sN.to},${sN.color}`;
+        }
+        if (scene.highlights.length > 0) {
+            const h0 = scene.highlights[0]!;
+            const hN = scene.highlights[scene.highlights.length - 1]!;
+            sig += `|hb:${h0.from},${h0.to},${h0.color},${hN.from},${hN.to},${hN.color}`;
+        }
+        if (this.lastTheme === theme && this.lastSig === sig) return;
+        this.lastTheme = theme;
+        this.lastSig = sig;
+
         beginPlotFrame(ctx, dpr);
         ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
 
         // Same gate as the geometry backend: no grid before data reaches the view.
-        const n = coords.barCount;
-        if (n === 0) return;
-        const vr = coords.visibleLogicalRange();
-        if (Math.min(n - 1, Math.ceil(vr.to)) < Math.max(0, Math.floor(vr.from))) return;
+        if (!hasVisibleData) return;
 
         this.drawHighlights(ctx, scene, coords);
         this.drawGrid(ctx, scene, coords, theme, coords.width, gridAlpha);

@@ -4175,7 +4175,7 @@ export class NativeRenderer implements IChartRenderer {
         // the user drawings whose z sits inside a pane's series stack — prepainted so the
         // backend can composite them mid-stack (under the candles, between indicators).
         this.scene.drawingSlices = mergeSlices(
-            this.indicatorSlices.prepare(this.scene, this.coords, this.theme, this.dataCanvas),
+            this.indicatorSlices.prepare(this.scene, this.coords, this.theme, this.dataCanvas, this.barsGeneration),
             this.userDrawings?.prepareSlices(this.scene.orderedPanes().map((p) => p.id)) ?? new Map(),
         );
         this.backdropRenderer.render(this.scene, this.coords, this.theme, gridAlpha); // L-2, under every layer canvas
@@ -5189,6 +5189,16 @@ export class NativeRenderer implements IChartRenderer {
         // translate blends every horizontal edge 50/50 (measured, not theory). Never "compensate".
         const pw = bw / dpr;
         const ph = bh / dpr;
+        if (
+            this.plotBackingWidth === bw &&
+            this.plotBackingHeight === bh &&
+            this.coords.dpr === dpr &&
+            this.didInitialFit &&
+            this.dataCanvas.width === bw &&
+            this.dataCanvas.height === bh
+        ) {
+            return;
+        }
         this.plotBackingWidth = bw;
         this.plotBackingHeight = bh;
         this.plotCssWidth = pw;
