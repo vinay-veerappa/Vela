@@ -19,7 +19,7 @@ import { renderTradeMarkers } from '../../shared/trade-markers';
 import type { TradeExecution } from '../../../core/model/trades';
 import { paneAxisTicks, formatAxisValue, isTimeLabelWithinAxis, viewportTimeTicks } from './ticks';
 import { PriceAxisTickSource } from './priceAxisTicks';
-import { axisColumnX, PANE_SEPARATOR_PX } from './axisLayout';
+import { AXIS_MASTER_W, axisColumnX, PANE_SEPARATOR_PX } from './axisLayout';
 import { DARK_THEME } from '../../../core/theme';
 import { countdownText } from './countdown';
 import { clockCorrection } from '../../../core/util/wall-clock';
@@ -267,7 +267,7 @@ export class ChromeRenderer {
             for (const q of quoteChips) this.takeScaleChip(pricePane.id, { top: q.top, height: TAG_H, fixed: true });
         }
         this.drawIndicatorTags(ctx, scene, coords, theme, dataW, fullW, panes, pricePane);
-        this.drawPriceLineAndCountdown(ctx, scene, coords, theme, dataW, pricePane);
+        this.drawPriceLineAndCountdown(ctx, scene, coords, theme, dataW, fullH, pricePane);
         this.drawQuoteChips(ctx, theme, dataW, quoteChips);
         this.drawTimeAxis(ctx, scene, coords, theme, dataW, dataH, fullH);
         this.drawMarkLane(ctx, scene, coords, theme, dataW, dataH);
@@ -668,31 +668,31 @@ export class ChromeRenderer {
         return plot && plot !== indicator ? `${indicator} ${plot}` : indicator;
     }
 
-    /** The band the last-price chip (and the countdown merged under it) takes on the price
-     *  scale, or null when neither shows — the slot indicator tags make room around. */
+    /** The band the last-price chip takes on the price scale, or null when it is hidden —
+     *  the slot indicator tags make room around. The countdown lives in the bottom-right
+     *  time-axis gutter corner, so it never changes the label's height. */
     private priceChipSlot(scene: SceneGraph, coords: CoordinateSystem, pricePane: PaneNode): AxisTagSlot | null {
         const n = scene.bars.length;
-        if (n === 0 || scene.candlesHidden) return null;
+        if (n === 0 || scene.candlesHidden || !scene.showPriceLabel) return null;
         const last = scene.bars[n - 1]!;
         const y = coords.priceToY(last.close, pricePane.scale, pricePane.bounds);
         if (y < pricePane.bounds.top || y > pricePane.bounds.top + pricePane.bounds.height) return null;
-        const countdown = scene.showCountdown && !scene.variableDuration && countdownText(last.time, coords.barInterval, clockCorrection.now(), scene.format) !== null;
-        if (!scene.showPriceLabel && !countdown) return null;
-        return { top: y - 8, height: scene.showPriceLabel && countdown ? 32 : 16, fixed: true };
+        return { top: y - 8, height: 16, fixed: true };
     }
 
     /**
      * The latest-price chrome on the price pane, all colored with the price element's own
-     * color (candle/bar up-down, line, area, or baseline side) and white text:
+     * color (candle/bar up-down, line, area, or baseline side) and contrast-safe text:
      *  - the dashed current-price LINE (`showPriceLine`) — fully independent of the label,
-     *  - the last-price LABEL chip (`showPriceLabel`),
-     *  - the countdown-to-bar-close chip (`showCountdown`).
-     * When the label and countdown are both on they merge into one stacked block (countdown
-     * under the label, text flushed left); a lone label or countdown is centered on the
-     * price level with centered text. The countdown repaints on the renderer's second pulse
-     * and disappears once the bar has closed, until the next bar arrives.
+     *  - the last-price LABEL chip (`showPriceLabel`) — single-line, fixed-width across the
+     *    master scale column so price digit changes never resize the pill,
+     *  - the countdown-to-bar-close chip (`showCountdown`) — a compact neutral chip in the
+     *    bottom-right time-axis gutter corner, like TradingView's bar timer, instead of a
+     *    second row stacked under the price label.
+     * The countdown repaints on the renderer's second pulse and disappears once the bar has
+     * closed, until the next bar arrives.
      */
-    private drawPriceLineAndCountdown(ctx: CanvasRenderingContext2D, scene: SceneGraph, coords: CoordinateSystem, theme: VelaTheme, dataW: number, pricePane: PaneNode | null): void {
+    private drawPriceLineAndCountdown(ctx: CanvasRenderingContext2D, scene: SceneGraph, coords: CoordinateSystem, theme: VelaTheme, dataW: number, fullH: number, pricePane: PaneNode | null): void {
         const n = scene.bars.length;
         // A hidden price series takes its current-price line/label/countdown down with it —
         // as does a hidden price PANE (collapsed, or zero-height while a study pane is maximized).
@@ -743,31 +743,34 @@ export class ChromeRenderer {
             drawAxisNameTag(ctx, scene.symbolName, dataW, y, color, textColor);
         }
 
-        if (showLabel && cdText !== null) {
-            // Merged block: label row on top (centered on the price line), countdown row
-            // under it. Same width, text flushed left.
-            const w = Math.max(ctx.measureText(priceText).width, ctx.measureText(cdText).width) + PAD;
-            const top = y - 8;
-            const tx = x + PAD / 2;
+        if (showLabel) {
+            // Single-line last-price label: one row tall, spanning the full master scale
+            // column so its width is constant as the printed price changes. Text aligns
+            // with the axis tick labels.
+            const w = AXIS_MASTER_W - 2;
             ctx.fillStyle = color;
-            ctx.fillRect(x, top, w, 32);
+            ctx.fillRect(x, y - 8, w, TAG_H);
             ctx.fillStyle = textColor;
             ctx.textAlign = 'left';
-            ctx.fillText(priceText, tx, top + 8);
-            ctx.fillText(cdText, tx, top + 24);
+            ctx.fillText(priceText, x + PAD / 2, y);
             ctx.textAlign = 'start';
-            return;
         }
 
-        // Lone label or countdown — centered on the price level, text centered.
-        const text = showLabel ? priceText : (cdText ?? '');
-        const w = ctx.measureText(text).width + PAD;
-        ctx.fillStyle = color;
-        ctx.fillRect(x, y - 8, w, 16);
-        ctx.fillStyle = textColor;
-        ctx.textAlign = 'center';
-        ctx.fillText(text, x + w / 2, y);
-        ctx.textAlign = 'start';
+        if (showCountdown && cdText !== null) {
+            // Compact bar-timer chip in the bottom-right gutter corner (time-axis row),
+            // matching the master column width and never resizing the price label.
+            const w = AXIS_MASTER_W - 2;
+            const gutterH = Math.max(0, fullH - coords.height);
+            const top = gutterH >= TAG_H
+                ? coords.height + Math.round((gutterH - TAG_H) / 2)
+                : Math.max(0, fullH - TAG_H);
+            ctx.fillStyle = scene.style.borderColor ?? theme.borderColor;
+            ctx.fillRect(x, top, w, TAG_H);
+            ctx.fillStyle = this.axisTextColor;
+            ctx.textAlign = 'center';
+            ctx.fillText(cdText, x + w / 2, top + TAG_H / 2);
+            ctx.textAlign = 'start';
+        }
     }
 
     private drawTimeAxis(ctx: CanvasRenderingContext2D, scene: SceneGraph, coords: CoordinateSystem, theme: VelaTheme, dataW: number, dataH: number, fullH: number): void {
