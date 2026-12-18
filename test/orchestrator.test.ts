@@ -191,6 +191,35 @@ class DeepHistoryFeed implements MarketDataFeed {
     subscribe(): Unsubscribe { return () => {}; }
 }
 
+/** A provider whose initial load is capped, optionally serving older chunks or none. */
+class ShortHistoryFeed implements MarketDataFeed {
+    rangeCalls: BarRange[] = [];
+    private readonly all: OHLCV[];
+    constructor(
+        total: number,
+        private readonly initialCap: number,
+        private readonly rangeMode: 'older' | 'empty' | 'boundary' = 'older',
+    ) { this.all = makeBars(total); }
+    load(cfg: { bars?: number }): Promise<OHLCV[]> {
+        const n = Math.min(cfg.bars ?? 500, this.initialCap, this.all.length);
+        return Promise.resolve(this.all.slice(-n).map((b) => ({ ...b })));
+    }
+    loadRange(_cfg: unknown, range: BarRange): Promise<OHLCV[]> {
+        this.rangeCalls.push({ ...range });
+        if (this.rangeMode === 'empty') return Promise.resolve([]);
+        const to = range.to ?? Infinity;
+        const eligible = this.all.filter((b) => b.time <= to);
+        if (this.rangeMode === 'boundary') {
+            const last = eligible[eligible.length - 1];
+            return Promise.resolve(last ? [{ ...last }] : []);
+        }
+        let out = eligible;
+        if (range.limit != null && out.length > range.limit) out = out.slice(-range.limit);
+        return Promise.resolve(out.map((b) => ({ ...b })));
+    }
+    subscribe(): Unsubscribe { return () => {}; }
+}
+
 /** A live feed the test drives by hand: captures the subscriber + records ranged backfills. */
 class GapFeed implements MarketDataFeed {
     push: ((bar: OHLCV) => void) | null = null;
@@ -898,7 +927,7 @@ describe('EngineOrchestrator', () => {
     it('heals a live-bar gap: a discontinuous tick triggers a ranged backfill from the last known bar', async () => {
         const HOUR = 3_600_000;
         const feed = new GapFeed(10); // last loaded bar opens at T0 + 9h
-        const chart = new Vela({} as unknown as HTMLElement, { live: true }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
+        const chart = new Vela({} as unknown as HTMLElement, { live: true, bars: 10 }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
         const seen: number[] = [];
         chart.on('bar', (b) => seen.push(b.time));
         await chart.ready();
@@ -922,7 +951,7 @@ describe('EngineOrchestrator', () => {
     it('accepts a legitimate market gap after an empty heal (cooldown — no refetch loop)', async () => {
         const HOUR = 3_600_000;
         const feed = new GapFeed(10);
-        const chart = new Vela({} as unknown as HTMLElement, { live: true }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
+        const chart = new Vela({} as unknown as HTMLElement, { live: true, bars: 10 }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
         const seen: number[] = [];
         chart.on('bar', (b) => seen.push(b.time));
         await chart.ready();
@@ -945,7 +974,7 @@ describe('EngineOrchestrator', () => {
     it('does not heal on contiguous live bars (the normal tick path stays fetch-free)', async () => {
         const HOUR = 3_600_000;
         const feed = new GapFeed(10);
-        const chart = new Vela({} as unknown as HTMLElement, { live: true }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
+        const chart = new Vela({} as unknown as HTMLElement, { live: true, bars: 10 }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
         await chart.ready();
         await flush();
         const lastT = 1_700_000_000_000 + 9 * HOUR;
@@ -961,7 +990,7 @@ describe('EngineOrchestrator', () => {
         try {
             const HOUR = 3_600_000;
             const feed = new GapFeed(10);
-            const chart = new Vela({} as unknown as HTMLElement, { live: true }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
+            const chart = new Vela({} as unknown as HTMLElement, { live: true, bars: 10 }, { renderer: new FakeRenderer(), engines: [], dataFeed: feed });
             chart.addNativeIndicator('test-native');
             const barEvents: number[] = [];
             chart.on('bar', (b) => barEvents.push(b.time));
@@ -1387,6 +1416,45 @@ describe('EngineOrchestrator', () => {
 
         expect(renderer.bars.length).toBe(95);
         expect(completes).toEqual([{ reason: 'genesis', oldestTime: renderer.bars[0]!.time, barsLoaded: 95 }]);
+    });
+
+    it('a classic first load that comes back short backfills older history to the requested depth', async () => {
+        const renderer = new FakeRenderer();
+        const feed = new ShortHistoryFeed(10_000, 2_000);
+        const chart = new Vela({} as unknown as HTMLElement, { bars: 3000, volume: false }, { renderer, engines: [new MockEngine()], dataFeed: feed });
+        const progress: { loaded: number; target: number }[] = [];
+        const completes: { reason: string; barsLoaded: number }[] = [];
+        chart.on('history:progress', (e) => progress.push(e));
+        chart.on('history:complete', (e) => completes.push(e));
+
+        await chart.ready();
+        await chart.historyComplete();
+
+        expect(feed.rangeCalls).toHaveLength(1);
+        expect(feed.rangeCalls[0]!.limit).toBe(1001); // remaining 1000 + overlap-by-one
+        expect(renderer.setBarsCalls).toEqual([
+            { n: 2000, preserveView: false },
+            { n: 3000, preserveView: true },
+        ]);
+        expect(progress).toEqual([{ loaded: 3000, target: 3000 }]);
+        expect(completes).toEqual([{ reason: 'depth', oldestTime: renderer.bars[0]!.time, barsLoaded: 3000 }]);
+    });
+
+    it('short-load backfill stops at genesis when a chunk returns no older bars', async () => {
+        for (const rangeMode of ['empty', 'boundary'] as const) {
+            const renderer = new FakeRenderer();
+            const feed = new ShortHistoryFeed(3000, 2000, rangeMode);
+            const chart = new Vela({} as unknown as HTMLElement, { bars: 3000, volume: false }, { renderer, engines: [new MockEngine()], dataFeed: feed });
+            const completes: { reason: string; barsLoaded: number }[] = [];
+            chart.on('history:complete', (e) => completes.push(e));
+
+            await chart.ready();
+            await chart.historyComplete();
+
+            expect(feed.rangeCalls).toHaveLength(1); // exhausted immediately, no loop
+            expect(renderer.bars.length).toBe(2000);
+            expect(completes).toEqual([{ reason: 'genesis', oldestTime: renderer.bars[0]!.time, barsLoaded: 2000 }]);
+        }
     });
 
     it('switching markets ABORTS the in-flight progressive stream — the source stops polling', async () => {
@@ -2244,7 +2312,7 @@ describe('EngineOrchestrator — heikin ashi price style (bar transform)', () =>
     it('live ticks derive the HA forming bar incrementally; the bar EVENT stays raw', async () => {
         const feed = new GapFeed(10);
         const renderer = new FakeRenderer();
-        const chart = new Vela({} as unknown as HTMLElement, { live: true, volume: false }, { renderer, engines: [], dataFeed: feed });
+        const chart = new Vela({} as unknown as HTMLElement, { live: true, volume: false, bars: 10 }, { renderer, engines: [], dataFeed: feed });
         const seen: OHLCV[] = [];
         chart.on('bar', (b) => seen.push(b));
         await chart.ready();
@@ -2910,7 +2978,7 @@ describe('script:run — the run carries the data, not a signal to go fetch it',
     it('a new bar is "bar" and is never throttled away; forming-bar ticks collapse', async () => {
         const feed = new GapFeed(50);
         const engine = new RunEngine();
-        const chart = new Vela({} as unknown as HTMLElement, { live: true, volume: false }, { renderer: new FakeRenderer(), engines: [engine], dataFeed: feed });
+        const chart = new Vela({} as unknown as HTMLElement, { live: true, volume: false, bars: 50 }, { renderer: new FakeRenderer(), engines: [engine], dataFeed: feed });
         await chart.ready();
         const runs: ScriptRun[] = [];
         chart.on('script:run', (run) => runs.push(run));

@@ -702,7 +702,16 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
             if (this.generation !== gen) return;
             this.setBarSeries(bars);
             if (opts.firstLoad) this.activateBarLayers();
-            this.completeHistory('depth');
+            if (bars.length > 0 && bars.length < requested && this.feed.loadRange && !this.replayQueue && !market.data?.length) {
+                // A provider may serve fewer bars than requested even when older
+                // history exists (source-side page caps, thin/shallow stores).
+                // Backfill the remainder in chunks instead of treating the short
+                // answer as the full depth.
+                this.historyState = 'backfill';
+                void this.backfillHistory(gen, requested);
+            } else {
+                this.completeHistory('depth');
+            }
         }
         // Frame the requested window NOW: `setBarSeries` only invalidated, so this lands in the
         // very first painted frame — no wrong-window flash, no re-frame jump.
@@ -1191,9 +1200,8 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
         try {
             while (this.generation === gen && (!paging || !this.replayQueue) && this.rawBars.length < requested && this.rawBars.length > 0) {
                 const remaining = requested - this.rawBars.length;
-                // A flat chunk per request: only depths past SINGLE_LOAD_BARS reach this loop,
-                // so there is no small near-window to fill quickly — every remaining round trip
-                // should carry as much as the source answers well.
+                // A flat chunk per request: deep loads and short-answer backfills grow the series in
+                // large backward steps, bounded by what remains to reach the requested depth.
                 const step = CHUNK_BARS;
                 const chunk = await this.feed.loadRange!(this.config.market, {
                     to: this.rawBars[0]!.time, // overlap-by-one: the boundary bar dedupes below
@@ -1206,10 +1214,18 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
                 }
                 // Merge against the CURRENT array — live ticks appended during the fetch —
                 // keeping only genuinely older bars (the existing boundary bar wins).
+                // Exhaustion guard: an empty chunk, or one that does not bring any
+                // genuinely older bar, means the source has nothing more to give
+                // (first bar, thin/newly-listed symbol, or a shallow store). Stop
+                // immediately instead of re-asking the same boundary forever.
                 const oldest = this.rawBars[0]!.time;
+                if (chunk.length === 0) {
+                    this.completeHistory('genesis');
+                    return;
+                }
                 const head = chunk.filter((b) => b.time < oldest);
-                if (head.length === 0) {
-                    finish('genesis'); // the source serves nothing older: its first bar, or its limit
+                if (head.length === 0 || head[head.length - 1]!.time >= oldest) {
+                    this.completeHistory('genesis'); // the source serves nothing older: its first bar, or its limit
                     return;
                 }
                 for (let i = 1; i < head.length; i += 1) {

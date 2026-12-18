@@ -6,6 +6,7 @@ All notable changes to Vela, newest first.
 
 ### Fixed
 
+- **Short history loads backfill automatically.** When a data source returns fewer bars than a chart requested, the chart now asks for older chunks until it reaches the requested depth or the source has no more history. Thin or newly listed symbols stop as soon as a chunk adds nothing older.
 - **Price action drawings preserve their placed candle levels across timeframe changes.** Order Block, Fair Value Gap, and Liquidity drawings now snapshot the source candle formation when placed (and refresh on drag) so switching to a finer or coarser timeframe — or one with shorter loaded history — keeps the original zone or level anchored in place while still tracking subsequent tests, fills, breaks, and sweeps on the active chart.
 
 ## [0.11.6]
