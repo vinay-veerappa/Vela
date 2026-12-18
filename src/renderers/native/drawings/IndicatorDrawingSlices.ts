@@ -97,6 +97,7 @@ export class IndicatorDrawingSlices {
         const firstBar = scene.bars[0];
         const lastBar = barCount > 0 ? scene.bars[barCount - 1] : undefined;
         const baseGeomSig = `${ref.width}|${ref.height}|${dpr}|${dataW}|${lx0}|${lx1000}|${barCount}|${firstBar?.time ?? 0}|${lastBar?.time ?? 0}|${barsGeneration}`;
+        const tableOnlyBaseSig = `${ref.width}|${ref.height}|${dpr}|${dataW}`;
 
         // Bucket the models' drawing sets by `paneId|beforeZ`. Own models iterate in
         // ascending z (their relative stacking inside a shared canvas), force_overlay
@@ -154,7 +155,8 @@ export class IndicatorDrawingSlices {
             const setRefs: DrawingSet[] = [];
             const tableRefs: DrawingTable[] = [];
             let hasBarYloc = false;
-            let entrySig = baseGeomSig;
+            const tablesOnly = entries.every((e) => drawingSetEmpty(e.set) && e.tables.length > 0);
+            let entrySig = tablesOnly ? tableOnlyBaseSig : baseGeomSig;
             for (const e of entries) {
                 setRefs.push(e.set);
                 for (const t of e.tables) tableRefs.push(t);
@@ -163,8 +165,12 @@ export class IndicatorDrawingSlices {
                         if (l.yloc === 'abovebar' || l.yloc === 'belowbar') { hasBarYloc = true; break; }
                     }
                 }
-                const sc = e.pane.scale;
-                entrySig += `|${e.pane.bounds.top},${e.pane.bounds.height},${sc.min},${sc.max},${sc.log ? 1 : 0},${sc.invert ? 1 : 0},${e.indexOffset},${e.tables.length}`;
+                if (tablesOnly) {
+                    entrySig += `|${e.pane.bounds.top},${e.pane.bounds.height},${e.tables.length}`;
+                } else {
+                    const sc = e.pane.scale;
+                    entrySig += `|${e.pane.bounds.top},${e.pane.bounds.height},${sc.min},${sc.max},${sc.log ? 1 : 0},${sc.invert ? 1 : 0},${e.indexOffset},${e.tables.length}`;
+                }
             }
             if (hasBarYloc && lastBar) entrySig += `|hl:${lastBar.high},${lastBar.low}`;
 
