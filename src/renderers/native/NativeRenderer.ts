@@ -365,6 +365,7 @@ export class NativeRenderer implements IChartRenderer {
     private zoomAnchorMode: 'cursor' | 'right' = 'cursor'; // wheel-zoom anchor (follows the cursor by default, the common idiom)
     private panVelocity = 0; // inertial rightOffset velocity (logical units / ms)
     private snapScalesOnce = false; // snap pane/indicator scales on the next computeScales pass (hard re-frame, symbol switch)
+    private easeAutoscaleOnce = false; // ease pane/indicator scales only on user pan gestures (never on TF switch, setVisibleRange, or ticks)
 
     private bars: OHLCV[] = [];
     private didInitialFit = false;
@@ -1842,7 +1843,7 @@ export class NativeRenderer implements IChartRenderer {
         this.input = new InputController({
             getCoords: () => this.coords,
             getTargetBarSpacing: () => this.targetBarSpacing,
-            apply: (vp) => this.applyViewport(vp),
+            apply: (vp) => this.applyViewport(vp, true),
             zoomTo: (target, anchorLogical, anchorX) => this.zoomTo(target, anchorLogical, anchorX),
             fling: (v) => this.fling(v),
             onPointerMove: (x, y) => this.handlePointerMove(x, y),
@@ -2475,6 +2476,13 @@ export class NativeRenderer implements IChartRenderer {
         this.bars = normalizeBars(bars, this.scene.variableDuration);
         this.scene.bars = this.bars;
         this.coords.setBars(this.bars.map((b) => b.time));
+        if (opts?.preserveView !== true) {
+            this.animator?.stop();
+            this.panVelocity = 0;
+            this.scrollTargetRO = null;
+            this.snapScalesOnce = true;
+            this.easeAutoscaleOnce = false;
+        }
         // The newest candle may already prove this device's clock slow (see ClockCorrection).
         // Variable-duration bars (ticks) are not aligned to wall-clock periods, so skip it.
         const newest = this.bars[this.bars.length - 1];
@@ -3141,9 +3149,14 @@ export class NativeRenderer implements IChartRenderer {
 
     // ── internals ──
     /** Instant viewport set (drag, freeze-on-touch, setVisibleRange) — stops any animation. */
-    private applyViewport(vp: ViewportState): void {
-        // An eased autoscale drag-pan keeps the animator running (it eases the scales).
-        if (!this.animAutoscale.on) this.animator.stop();
+    private applyViewport(vp: ViewportState, easeScale = false): void {
+        if (easeScale && this.animAutoscale.on) {
+            this.easeAutoscaleOnce = true;
+        } else {
+            this.animator.stop();
+            this.snapScalesOnce = true;
+            this.easeAutoscaleOnce = false;
+        }
         this.panVelocity = 0;
         this.scrollTargetRO = null;
         const clamped = this.clampViewport(vp.barSpacing, vp.rightOffset);
@@ -4376,7 +4389,7 @@ export class NativeRenderer implements IChartRenderer {
         const animating = this.animator.active;
         // Ease scale changes while animating OR during an eased autoscale drag-pan — unless a
         // hard re-frame / symbol switch asked for an immediate snap (never glide from an old range).
-        const shouldEase = !this.snapScalesOnce && (animating || this.animAutoscale.on);
+        const shouldEase = !this.snapScalesOnce && (animating || this.easeAutoscaleOnce);
         let needScaleEase = false;
         const margins = this.scene.style.margins;
         for (const pane of panes) {
@@ -4522,6 +4535,7 @@ export class NativeRenderer implements IChartRenderer {
             }
         }
         this.snapScalesOnce = false;
+        this.easeAutoscaleOnce = false;
         if (needScaleEase) this.animator.start();
     }
 
@@ -4559,6 +4573,7 @@ export class NativeRenderer implements IChartRenderer {
         this.animator?.stop(); // a hard re-frame cancels any in-flight gesture
         this.panVelocity = 0;
         this.snapScalesOnce = true; // snap scales this pass — never glide from the old price range
+        this.easeAutoscaleOnce = false;
         for (const pane of this.scene.panes.values()) pane.manualScale = null;
         for (const sl of this.scene.indicatorScales.values()) sl.manualScale = null;
         const visibleBars = Math.min(n, 200);
@@ -4577,6 +4592,7 @@ export class NativeRenderer implements IChartRenderer {
         this.animator?.stop(); // a hard re-frame cancels any in-flight gesture
         this.panVelocity = 0;
         this.snapScalesOnce = true; // snap scales this pass — never glide from the old price range
+        this.easeAutoscaleOnce = false;
         for (const pane of this.scene.panes.values()) pane.manualScale = null;
         for (const sl of this.scene.indicatorScales.values()) sl.manualScale = null;
         const v: ViewportState = { barSpacing: clampBarSpacing(this.coords.getViewport().barSpacing), rightOffset: this.scene.style.margins.right };

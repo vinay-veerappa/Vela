@@ -283,6 +283,8 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
     /** A history reload can supersede or retry a symbol switch. Until it succeeds or a
      *  different switch replaces it, listeners are still waiting for the market change. */
     private pendingPreviousMarket: VelaEventMap['market:changed']['prev'] | null = null;
+    /** Visible Pine indicator IDs whose sessions were stopped at the start of an identity switch and must relaunch once the winning load finishes. */
+    private readonly pendingRelaunch = new Set<string>();
     /** A load is in flight with nothing painted — the state behind the renderer's loading
      *  affordance and the `load:start`/`load:end` event pair (transition-guarded). */
     private loadingUp = false;
@@ -952,6 +954,12 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
                 // content (drawings, bgcolor spans) and price-anchored hlines would
                 // re-project onto the incoming axis and linger. Blank them all now.
                 this.blankIndicatorVisuals();
+                for (const record of this.registry.all()) {
+                    if (!record.session) continue;
+                    record.session.stop();
+                    record.session = undefined;
+                    if (!record.hidden) this.pendingRelaunch.add(record.id);
+                }
                 // The active style's DATA ENGINE still rides the old market — its rebuild only
                 // follows the load. Silence it for the gap (its live pushes are stale the moment
                 // the identity changed) and blank its channels: per-bar payloads are keyed by
@@ -1935,16 +1943,25 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
 
     /** Stop + re-run every visible Pine indicator (its input bars changed wholesale). */
     private reexecuteIndicators(): void {
+        const relaunch = this.pendingRelaunch;
         for (const record of this.registry.all()) {
-            if (record.hidden || !record.session) continue;
-            record.session.stop();
-            record.session = undefined;
+            if (record.hidden) {
+                relaunch.delete(record.id);
+                continue;
+            }
+            if (!record.session && !relaunch.has(record.id)) continue;
+            relaunch.delete(record.id);
+            if (record.session) {
+                record.session.stop();
+                record.session = undefined;
+            }
             record.pendingStructural = true; // every value changed → full remount, not a patch
             record.pendingCause = 'market';
             this.setLoading(record, true);
             const handle = this.handles.get(record.id);
             if (handle) this.executeIndicator(record.id, handle);
         }
+        relaunch.clear();
     }
 
     private onBar(bar: OHLCV): void {
