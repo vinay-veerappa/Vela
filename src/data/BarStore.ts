@@ -38,6 +38,11 @@ export class BarStore {
     /** Earliest bar-open time fetched for a series — what the cache actually covers. */
     private readonly coveredFrom = new Map<string, number>();
     private currentSymbol?: string;
+    /** Recently visited chart symbols, newest last (LRU, {@link MAX_RECENT_SYMBOLS} deep):
+     *  re-visiting a symbol within the last few switches (A -> B -> A) finds its series
+     *  still warm instead of evicted and re-fetched. */
+    private readonly recentSymbols: string[] = [];
+    private static readonly MAX_RECENT_SYMBOLS = 5;
     /** Symbols protected from the current-symbol purge (multi-chart cells) — the UNION
      *  of every owner's declaration. Empty = legacy single-chart behavior. */
     private retained: ReadonlySet<string> = new Set();
@@ -112,10 +117,15 @@ export class BarStore {
      * purges other-symbol series when the symbol actually CHANGES — so secondary
      * series (request.security cross-symbol/HTF/LTF) fetched during a run survive
      * re-runs of the same chart, and are dropped only when the chart symbol flips.
-     * Symbols declared via {@link retain} are never purged.
+     * Symbols declared via {@link retain} — and the last {@link MAX_RECENT_SYMBOLS}
+     * visited symbols — are never purged.
      */
     retainSymbol(symbol: string): void {
         if (this.currentSymbol === symbol) return;
+        const at = this.recentSymbols.indexOf(symbol);
+        if (at >= 0) this.recentSymbols.splice(at, 1);
+        this.recentSymbols.push(symbol);
+        while (this.recentSymbols.length > BarStore.MAX_RECENT_SYMBOLS) this.recentSymbols.shift();
         this.currentSymbol = symbol;
         this.purgeOutside(symbol);
     }
@@ -142,11 +152,12 @@ export class BarStore {
         this.purgeOutside(this.currentSymbol);
     }
 
-    /** Drop every series whose symbol is neither `current` nor retained. */
+    /** Drop every series whose symbol is neither `current`, retained, nor recently
+     *  visited ({@link recentSymbols}). */
     private purgeOutside(current: string | undefined): void {
         for (const key of [...this.series.keys()]) {
             const sym = symbolOf(key);
-            if (sym !== current && !this.retained.has(sym)) {
+            if (sym !== current && !this.retained.has(sym) && !this.recentSymbols.includes(sym)) {
                 this.series.delete(key);
                 this.coveredFrom.delete(key);
             }
@@ -156,6 +167,7 @@ export class BarStore {
     clear(): void {
         this.series.clear();
         this.coveredFrom.clear();
+        this.recentSymbols.length = 0;
     }
 }
 

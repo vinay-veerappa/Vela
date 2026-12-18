@@ -362,8 +362,9 @@ export class NativeRenderer implements IChartRenderer {
     private targetBarSpacing = 0; // eased zoom target
     private zoomAnchorLogical = 0; // logical kept pinned under the cursor while zooming
     private zoomAnchorX = 0; // pixel the anchor logical is pinned to
-    private zoomAnchorMode: 'cursor' | 'right' = 'right'; // wheel-zoom anchor (right edge by default, the common idiom)
+    private zoomAnchorMode: 'cursor' | 'right' = 'cursor'; // wheel-zoom anchor (follows the cursor by default, the common idiom)
     private panVelocity = 0; // inertial rightOffset velocity (logical units / ms)
+    private snapScalesOnce = false; // snap pane/indicator scales on the next computeScales pass (hard re-frame, symbol switch)
 
     private bars: OHLCV[] = [];
     private didInitialFit = false;
@@ -1840,6 +1841,7 @@ export class NativeRenderer implements IChartRenderer {
         this.targetBarSpacing = this.coords.getViewport().barSpacing;
         this.input = new InputController({
             getCoords: () => this.coords,
+            getTargetBarSpacing: () => this.targetBarSpacing,
             apply: (vp) => this.applyViewport(vp),
             zoomTo: (target, anchorLogical, anchorX) => this.zoomTo(target, anchorLogical, anchorX),
             fling: (v) => this.fling(v),
@@ -2623,6 +2625,7 @@ export class NativeRenderer implements IChartRenderer {
         const model = this.scene.indicators.get(handle.id);
         if (!model) return;
         model.paneId = paneId;
+        this.scene.invalidateIndicatorsOrder();
         model.ownScale = opts?.ownScale === true;
         if (!model.ownScale) this.scene.dropIndicatorScale(handle.id);
         this.inputsUI.setPane(handle.id, paneId);
@@ -2797,6 +2800,7 @@ export class NativeRenderer implements IChartRenderer {
 
     mountIndicator(model: IndicatorModel): IndicatorRenderHandle {
         this.scene.indicators.set(model.id, model);
+        this.scene.invalidateIndicatorsOrder();
         this.refreshAnchorOffset(model);
         // Default z = mount order (later ⇒ in front) — except a native that paints through
         // an SDK layer: its canvas stacks ABOVE the data canvas by default, so its key must
@@ -2931,6 +2935,7 @@ export class NativeRenderer implements IChartRenderer {
         }
         if (!visible) {
             this.scene.indicators.delete(handle.id); // keep the z key (forgetIndicatorZ NOT called) so show preserves order
+            this.scene.invalidateIndicatorsOrder();
         }
         this.inputsUI.setVisible(handle.id, visible);
         this.scheduler.invalidate(InvalidateLevel.Full);
@@ -3137,7 +3142,8 @@ export class NativeRenderer implements IChartRenderer {
     // ── internals ──
     /** Instant viewport set (drag, freeze-on-touch, setVisibleRange) — stops any animation. */
     private applyViewport(vp: ViewportState): void {
-        this.animator.stop();
+        // An eased autoscale drag-pan keeps the animator running (it eases the scales).
+        if (!this.animAutoscale.on) this.animator.stop();
         this.panVelocity = 0;
         this.scrollTargetRO = null;
         const clamped = this.clampViewport(vp.barSpacing, vp.rightOffset);
@@ -3360,6 +3366,9 @@ export class NativeRenderer implements IChartRenderer {
         // right-offset whitespace) — matches LWC emitting null off any data point.
         const logical = Math.round(this.coords.xToLogical(x));
         const onBar = logical >= 0 && logical < this.coords.barCount;
+        this.hoverLogical = onBar ? logical : null;
+        // No crosshair subscribers → skip the per-move event allocations entirely (hot path).
+        if (this.crosshairCbs.size === 0) return;
         const time = onBar ? this.coords.logicalToTime(logical) : null;
         const pane = this.paneNodeAtY(y); // the full node — the event also names the pane KIND
         const price = inData && pane ? this.coords.yToPrice(y, pane.scale, pane.bounds) : null;
@@ -3379,7 +3388,6 @@ export class NativeRenderer implements IChartRenderer {
         const ohlc: CrosshairOHLC | null = bar
             ? { time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close, volume: bar.volume }
             : null;
-        this.hoverLogical = onBar ? logical : null;
         const onPane = inData && pane ? pane : null;
         const event: CrosshairEvent = { time, price, paneKind: onPane?.kind ?? null, paneId: onPane?.id ?? null, values, ohlc };
         for (const cb of this.crosshairCbs) cb(event);
@@ -4366,6 +4374,10 @@ export class NativeRenderer implements IChartRenderer {
         const pricePane = panes.find((p) => p.kind === 'price') ?? null;
         this.chrome.prepare(this.scene, this.coords, this.theme); // wire drawing resolvers for priceRange
         const animating = this.animator.active;
+        // Ease scale changes while animating OR during an eased autoscale drag-pan — unless a
+        // hard re-frame / symbol switch asked for an immediate snap (never glide from an old range).
+        const shouldEase = !this.snapScalesOnce && (animating || this.animAutoscale.on);
+        let needScaleEase = false;
         const margins = this.scene.style.margins;
         for (const pane of panes) {
             const models = this.scene.indicatorsForPane(pane.id);
@@ -4467,12 +4479,21 @@ export class NativeRenderer implements IChartRenderer {
             }
             // A restored manual scale has no usable bounds until the first fit with real bars.
             if (pane === pricePane && !this.priceAuto) pane.manualScale = { ...pane.scaleTarget };
-            // Idle → snap. While zooming/flinging the animator eases pane.scale toward
-            // the target (gliding autoscale) — EXCEPT an uninitialized pane (added
-            // mid-gesture) snaps once so it doesn't flash-ease from the {0,1} placeholder.
-            if (!animating || !pane.initialized) {
+            // Idle → snap. While zooming/flinging (or during an eased autoscale drag-pan)
+            // the animator eases pane.scale toward the target (gliding autoscale) — EXCEPT
+            // an uninitialized pane (added mid-gesture) snaps once so it doesn't flash-ease
+            // from the {0,1} placeholder, and a hard re-frame/symbol switch snaps outright.
+            if (!shouldEase || !pane.initialized) {
                 pane.scale = { ...pane.scaleTarget };
                 pane.initialized = true;
+            } else if (!animating) {
+                const span = Math.max(1e-9, Math.abs(pane.scaleTarget.max - pane.scaleTarget.min));
+                if (
+                    Math.abs(pane.scale.min - pane.scaleTarget.min) > span * 1e-3 ||
+                    Math.abs(pane.scale.max - pane.scaleTarget.max) > span * 1e-3
+                ) {
+                    needScaleEase = true;
+                }
             }
             // Merged indicators: each gets its own window, rescaled with identical margins so
             // its visible extent lines up pixel-for-pixel with the pane's master extent.
@@ -4486,12 +4507,22 @@ export class NativeRenderer implements IChartRenderer {
                 }
                 const mdr = this.chrome.paneDrawingsRange([model], this.scene, false, vr);
                 sl.scaleTarget = computePaneScale([model], this.bars, false, i0, s1, mdr, false, (id) => this.scene.offsetOf(id), margins);
-                if (!animating || !sl.initialized) {
+                if (!shouldEase || !sl.initialized) {
                     sl.scale = { ...sl.scaleTarget };
                     sl.initialized = true;
+                } else if (!animating) {
+                    const span = Math.max(1e-9, Math.abs(sl.scaleTarget.max - sl.scaleTarget.min));
+                    if (
+                        Math.abs(sl.scale.min - sl.scaleTarget.min) > span * 1e-3 ||
+                        Math.abs(sl.scale.max - sl.scaleTarget.max) > span * 1e-3
+                    ) {
+                        needScaleEase = true;
+                    }
                 }
             }
         }
+        this.snapScalesOnce = false;
+        if (needScaleEase) this.animator.start();
     }
 
     /** Union of the visible trade-marker autoscale hints across every mounted indicator
@@ -4527,6 +4558,7 @@ export class NativeRenderer implements IChartRenderer {
         if (n <= 0 || w <= 0) return;
         this.animator?.stop(); // a hard re-frame cancels any in-flight gesture
         this.panVelocity = 0;
+        this.snapScalesOnce = true; // snap scales this pass — never glide from the old price range
         for (const pane of this.scene.panes.values()) pane.manualScale = null;
         for (const sl of this.scene.indicatorScales.values()) sl.manualScale = null;
         const visibleBars = Math.min(n, 200);
@@ -4544,6 +4576,7 @@ export class NativeRenderer implements IChartRenderer {
     private reframeKeepZoom(): void {
         this.animator?.stop(); // a hard re-frame cancels any in-flight gesture
         this.panVelocity = 0;
+        this.snapScalesOnce = true; // snap scales this pass — never glide from the old price range
         for (const pane of this.scene.panes.values()) pane.manualScale = null;
         for (const sl of this.scene.indicatorScales.values()) sl.manualScale = null;
         const v: ViewportState = { barSpacing: clampBarSpacing(this.coords.getViewport().barSpacing), rightOffset: this.scene.style.margins.right };

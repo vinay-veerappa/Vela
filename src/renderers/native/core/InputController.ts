@@ -95,6 +95,7 @@ export interface InputControllerDeps {
     drawingsDblClick?(x: number, y: number): boolean;
     /** Clear a finished transient overlay (the ruler) — fired on any press / wheel before pan/zoom. */
     drawingsClearTransient?(): void;
+    getTargetBarSpacing?(): number;
 }
 
 const FLING_MIN_SPEED = 0.04; // px/ms below which a release is treated as a stop (no fling)
@@ -211,9 +212,9 @@ export function pinchPinnedRightOffset(anchorLogical: number, barCount: number, 
  * just classifies the gesture and emits intents.
  */
 export class InputController {
-    /** When true (the default), wheel-zoom pins the right edge instead of the bar
+    /** When true, wheel-zoom pins the right edge instead of the bar
      *  under the cursor. */
-    rightEdgeZoom = true;
+    rightEdgeZoom = false;
     /** When true (the default), the price/time axis strips are draggable to rescale/zoom.
      *  When false, every press in those strips behaves as a normal data-area pan. */
     axisDrag = true;
@@ -264,6 +265,9 @@ export class InputController {
     // (a finished placement leaves plain cursor mode for the second click).
     private lastPressDrawing = false;
     private prevPressDrawing = false;
+    private cachedRect: DOMRect | null = null;
+    private rectRo: ResizeObserver | null = null;
+    private readonly invalidateRect = (): void => { this.cachedRect = null; };
 
     constructor(private readonly deps: InputControllerDeps) {}
 
@@ -308,6 +312,13 @@ export class InputController {
         win?.addEventListener('contextmenu', this.onTouchContextMenu, true);
         // A hidden page gets no pointerup for the fingers that were down when it hid.
         el.ownerDocument?.addEventListener?.('visibilitychange', this.onVisibility);
+        // Cache the element's bounding rect so pointermove avoids a forced layout.
+        win?.addEventListener('resize', this.invalidateRect, { passive: true });
+        win?.addEventListener('scroll', this.invalidateRect, { capture: true, passive: true });
+        if (typeof ResizeObserver === 'function') {
+            this.rectRo = new ResizeObserver(this.invalidateRect);
+            this.rectRo.observe(el);
+        }
     }
 
     detach(): void {
@@ -329,6 +340,11 @@ export class InputController {
         el.removeEventListener('mousedown', this.onMiddleGuard);
         el.removeEventListener('auxclick', this.onMiddleGuard);
         el.removeEventListener('contextmenu', this.onContextGuard);
+        win?.removeEventListener('resize', this.invalidateRect);
+        win?.removeEventListener('scroll', this.invalidateRect, true);
+        this.rectRo?.disconnect();
+        this.rectRo = null;
+        this.cachedRect = null;
         this.cancelLongPress();
         this.touches.clear();
         this.el = null;
@@ -365,7 +381,7 @@ export class InputController {
     };
 
     private local(e: PointerEvent | WheelEvent | MouseEvent): { x: number; y: number } {
-        const rect = (this.el as HTMLElement).getBoundingClientRect();
+        const rect = this.cachedRect ?? (this.cachedRect = (this.el as HTMLElement).getBoundingClientRect());
         return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     }
 
@@ -389,6 +405,7 @@ export class InputController {
     }
 
     private readonly onDown = (e: PointerEvent): void => {
+        this.cachedRect = null;
         const { x, y } = this.local(e);
         const freeMatch = this.regionAt(x, y) === 'data' && matchesFreePan(this.freePan, e);
         if (e.button === 1 && !freeMatch) {
@@ -618,7 +635,8 @@ export class InputController {
                 const dt = e.timeStamp - this.lastT;
                 if (dt > 0) {
                     const inst = (x - this.lastX) / dt;
-                    this.vx = this.vx * 0.6 + inst * 0.4;
+                    const alpha = 1 - Math.exp(-dt / 25);
+                    this.vx = this.vx * (1 - alpha) + inst * alpha;
                     this.lastX = x;
                     this.lastT = e.timeStamp;
                 }
@@ -628,7 +646,8 @@ export class InputController {
             // draggable axis-strip cursors.
             const drawCursor = this.deps.drawingsCursor?.(x, y);
             const r = this.regionAt(x, y);
-            this.el.style.cursor = drawCursor ?? (r === 'price' ? 'ns-resize' : r === 'time' ? 'ew-resize' : r === 'separator' ? 'row-resize' : '');
+            const nextCursor = drawCursor ?? (r === 'price' ? 'ns-resize' : r === 'time' ? 'ew-resize' : r === 'separator' ? 'row-resize' : '');
+            if (this.el.style.cursor !== nextCursor) this.el.style.cursor = nextCursor;
             // Forward hover moves so the drawings layer can advance a placing ghost
             // (placing is click-based, so the cursor follow happens with no button down).
             if (this.drawings) this.deps.drawingsPointerMove?.(x, y, this.snapMode(e), e.shiftKey, e.ctrlKey || e.metaKey);
@@ -794,16 +813,20 @@ export class InputController {
     }
 
     private readonly onWheel = (e: WheelEvent): void => {
+        this.cachedRect = null;
         e.preventDefault();
         this.deps.drawingsClearTransient?.(); // a finished ruler vanishes on zoom/pan
         const { x, y } = this.local(e);
+        const modeScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+        const dx = e.deltaX * modeScale;
+        const dy = e.deltaY * modeScale;
         // Over the right price-axis strip the wheel rescales THAT scale, like a slow
         // axis drag: scroll down expands the span (zoom out), scroll up compresses it
         // (zoom in). Each notch is an independent micro-drag (grab, rescale, release),
         // so consecutive notches compound from the live window.
-        if (this.regionAt(x, y) === 'price' && e.deltaY !== 0) {
+        if (this.regionAt(x, y) === 'price' && dy !== 0) {
             this.deps.beginPriceScale(x, y);
-            this.deps.priceScaleBy(e.deltaY * WHEEL_PRICE_DRAG_PX);
+            this.deps.priceScaleBy(dy * WHEEL_PRICE_DRAG_PX);
             return;
         }
         const coords = this.deps.getCoords();
@@ -811,7 +834,7 @@ export class InputController {
         // A horizontal-dominant gesture (trackpad two-finger swipe / tilt wheel) and
         // Shift+wheel pan through time instead of zooming — the renderer clamps the
         // applied viewport.
-        const pan = wheelPanDelta(e.deltaX, e.deltaY, e.shiftKey);
+        const pan = wheelPanDelta(dx, dy, e.shiftKey);
         if (pan != null) {
             this.deps.apply({ barSpacing: vp.barSpacing, rightOffset: wheelPanRightOffset(vp.rightOffset, pan, coords.pxPerBar()) });
             return;
@@ -820,7 +843,8 @@ export class InputController {
         const rightEdge = this.rightEdgeZoom && !(e.ctrlKey || e.metaKey);
         const anchor = wheelZoomAnchor(coords, x, rightEdge);
         // Smooth multiplicative zoom; scroll up (deltaY<0) zooms in.
-        const target = clampBarSpacing(vp.barSpacing * Math.exp(-e.deltaY * WHEEL_ZOOM_K));
+        const baseSpacing = this.deps.getTargetBarSpacing?.() ?? vp.barSpacing;
+        const target = clampBarSpacing(baseSpacing * Math.exp(-dy * WHEEL_ZOOM_K));
         this.deps.zoomTo(target, anchor.logical, anchor.x);
     };
 }
