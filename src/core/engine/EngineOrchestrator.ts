@@ -1607,6 +1607,12 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
         this.completeReveal(f.bar);
     }
 
+    /** Push an external tick/bar onto the forming candle while replay is active. */
+    replayUpdateFormingBar(bar: OHLCV): void {
+        if (!this.replayQueue) return;
+        this.applyBar(bar);
+    }
+
     /** Put the forming bar back in its stored form, silently — a seek or an end rebuilds
      *  from the tape, which must hold the stored bar. */
     private settleFormingBar(): void {

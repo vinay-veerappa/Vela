@@ -84,6 +84,7 @@ export interface ReplayController {
     replayState(): ReplayState;
     replayBounds(): ReplayBounds | null;
     replaySetTicks(source: ReplayTickSource | null): void;
+    replayUpdateFormingBar(bar: OHLCV): void;
 }
 
 /** The open times of the oldest and newest bar a replay can start from (`chart.replay.bounds`). */
@@ -170,6 +171,12 @@ export class ReplayControl {
      */
     setTicks(source: ReplayTickSource | null): this {
         this.ctrl.replaySetTicks(source);
+        return this;
+    }
+
+    /** Push an external tick/bar onto the forming candle while replay is active. */
+    updateFormingBar(bar: OHLCV): this {
+        this.ctrl.replayUpdateFormingBar(bar);
         return this;
     }
 }
