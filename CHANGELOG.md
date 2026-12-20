@@ -6,6 +6,7 @@ All notable changes to Vela, newest first.
 
 ### Fixed
 
+- **Magnifier starts on Auto for every new drawing.** Picking a lower timeframe on one Magnifier no longer carries over to the next one, so a fresh Magnifier placed on a chart without that timeframe available still shows the finer candles instead of reporting the area as too wide. The colors and border style still carry over, and each drawing keeps its chosen timeframe. Previously saved lower-timeframe default choices are ignored.
 - **Short history loads backfill automatically.** When a data source returns fewer bars than a chart requested, the chart now asks for older chunks until it reaches the requested depth or the source has no more history. Thin or newly listed symbols stop as soon as a chunk adds nothing older.
 - **Price action drawings preserve their placed candle levels across timeframe changes.** Order Block, Fair Value Gap, and Liquidity drawings now snapshot the source candle formation when placed (and refresh on drag) so switching to a finer or coarser timeframe — or one with shorter loaded history — keeps the original zone or level anchored in place while still tracking subsequent tests, fills, breaks, and sweeps on the active chart.
 

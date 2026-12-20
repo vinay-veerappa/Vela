@@ -28,7 +28,7 @@ export function captureToolDefaults(d: Drawing): DrawingToolDefaults {
         const { value: _value, ...styling } = d.text;
         out.text = styling;
     }
-    const props = d.settingsProps();
+    const props = d.rememberedProps();
     if (props !== undefined) out.props = clonePlain(props);
     return out;
 }
@@ -56,7 +56,10 @@ export function applyToolDefaults(d: Drawing, defaults: DrawingToolDefaults | un
         const value = hasWords(defaults.text.value) ? defaults.text.value : (d.text?.value ?? '');
         d.text = { ...(d.text ?? defaultText()), ...defaults.text, value };
     }
-    if (defaults.props) d.applyProps(clonePlain(defaults.props));
+    if (defaults.props) {
+        const props = d.rememberedProps(clonePlain(defaults.props));
+        if (props && Object.keys(props).length > 0) d.applyProps(props);
+    }
 }
 
 /** Whether two remembered settings are the same (cheap: both are plain JSON). */

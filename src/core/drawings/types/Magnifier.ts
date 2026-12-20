@@ -160,4 +160,17 @@ export class Magnifier extends Drawing {
     protected override readProps(props: Record<string, unknown>): void {
         this.magnifier = { ...defaultMagnifierStyle(), ...(props as Partial<MagnifierStyle>) };
     }
+
+    /** The lower-timeframe pick depends on the chart and area it was drawn on, so it stays
+     *  with this drawing instead of seeding the next one; the candle colors still carry over. */
+    override rememberedProps(props: Record<string, unknown> | undefined = this.settingsProps()): Record<string, unknown> | undefined {
+        if (!props) return props;
+        const { timeframe: _timeframe, ...cosmetics } = props;
+        return cosmetics;
+    }
+
+    /** A settings patch can name only the fields it changes; the rest keep their values. */
+    override applyProps(props: Record<string, unknown>): void {
+        this.magnifier = { ...this.magnifier, ...(props as Partial<MagnifierStyle>) };
+    }
 }

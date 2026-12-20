@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+    applyToolDefaults,
+    captureToolDefaults,
+    captureToolTemplate,
     createDrawing,
     deserializeDrawing,
     getDrawingType,
+    resetDrawingSettings,
     buildToolbar,
     Magnifier,
     MAGNIFIER_TIMEFRAME_OPTIONS,
@@ -142,5 +146,40 @@ describe('drawings/Magnifier', () => {
         expect(en(magnifierTimeframeLabel('240'))).toBe('4h');
         expect(en(magnifierTimeframeLabel('D'))).toBe('1D');
         expect(en(magnifierTimeframeLabel('120'))).toBe('2h'); // outside the option list still formats
+    });
+
+    it('keeps its lower-timeframe pick out of remembered settings and saved styles', () => {
+        const d = createDrawing('magnifier', {
+            paneId: 'price',
+            anchors: [
+                { time: 0, price: 10 },
+                { time: 10 * HR, price: 20 },
+            ],
+        })! as Magnifier;
+        d.applySettings({ 'magnifier.timeframe': '5', 'magnifier.upColor': '#112233' });
+        expect(captureToolDefaults(d).props).toEqual({ upColor: '#112233', downColor: '' });
+        expect(captureToolTemplate(d).props).toEqual({ upColor: '#112233', downColor: '' });
+    });
+
+    it('starts a new drawing on Auto even when remembered settings carry a timeframe', () => {
+        const d = createDrawing('magnifier', { paneId: 'price' })! as Magnifier;
+        applyToolDefaults(d, { props: { timeframe: '1', upColor: '#112233', downColor: '' } });
+        expect(d.magnifier.timeframe).toBe('auto');
+        expect(d.magnifier.upColor).toBe('#112233');
+    });
+
+    it('applying remembered cosmetics preserves the drawing own timeframe pick', () => {
+        const d = createDrawing('magnifier', { paneId: 'price' })! as Magnifier;
+        d.applySettings({ 'magnifier.timeframe': '30' });
+        applyToolDefaults(d, { props: { upColor: '#112233', downColor: '' } });
+        expect(d.magnifier.timeframe).toBe('30');
+        expect(d.magnifier.upColor).toBe('#112233');
+    });
+
+    it('resets its timeframe to Auto with its settings', () => {
+        const d = createDrawing('magnifier', { paneId: 'price' })! as Magnifier;
+        d.applySettings({ 'magnifier.timeframe': '5', 'magnifier.upColor': '#112233' });
+        resetDrawingSettings(d);
+        expect(d.magnifier).toEqual({ timeframe: 'auto', upColor: '', downColor: '' });
     });
 });

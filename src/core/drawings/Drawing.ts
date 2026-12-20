@@ -486,6 +486,14 @@ export abstract class Drawing {
     settingsProps(): Record<string, unknown> | undefined {
         return this.writeProps();
     }
+    /** The per-type settings that carry over to another drawing as a remembered default or a
+     *  saved style (defaults to {@link settingsProps}). A type whose setting only makes sense
+     *  on the chart or area it was placed on drops it here — and passing a props bag filters
+     *  that bag the same way, so a legacy remembered set cannot bring the value back. The
+     *  value still serializes with the drawing and resets with its settings. */
+    rememberedProps(props: Record<string, unknown> | undefined = this.settingsProps()): Record<string, unknown> | undefined {
+        return props;
+    }
     /** Read per-type extras from a `props` bag (override in subclasses). */
     protected readProps(_props: Record<string, unknown>): void {
         /* base has no extras */

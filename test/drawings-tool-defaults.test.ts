@@ -6,6 +6,7 @@ import { TypedEventBus } from '../src/core/events/EventBus';
 import type { VelaEventMap } from '../src/core/events/types';
 import { DrawingController } from '../src/core/drawings/DrawingController';
 import type { DrawingIntent, DrawingToolDefaults, IDrawingsRendererPort, SerializedDrawing } from '../src/core/drawings';
+import { Magnifier } from '../src/core/drawings';
 import type { IChartRenderer } from '../src/core/ports/IChartRenderer';
 
 class FakePort implements IDrawingsRendererPort {
@@ -205,5 +206,20 @@ describe('remembered settings are announced and can be saved and restored', () =
         const { ctrl } = setup(false);
         ctrl.setToolDefaults({ trendline: { style: { lineColor: '#ff0000' } } });
         expect(ctrl.toolDefaults()).toEqual({ trendline: { style: { lineColor: '#ff0000' } } });
+    });
+
+    it('never remembers a magnifier timeframe pick, even from a legacy saved set', () => {
+        const { ctrl } = setup();
+        ctrl.setToolDefaults({ magnifier: { props: { timeframe: '1', upColor: '#112233', downColor: '' } } });
+        expect(ctrl.toolDefaults().magnifier?.props).toEqual({ upColor: '#112233', downColor: '' });
+        const first = ctrl.add('magnifier', { anchors: ANCHORS })! as Magnifier;
+        expect(first.magnifier.timeframe).toBe('auto');
+        expect(first.magnifier.upColor).toBe('#112233');
+
+        // Picking a timeframe on one drawing leaves the remembered settings alone, so the
+        // next magnifier on another chart still starts on Auto.
+        ctrl.update(first.id, { props: { ...first.serialize().props, timeframe: '5' } });
+        expect(ctrl.toolDefaults().magnifier?.props).not.toHaveProperty('timeframe');
+        expect((ctrl.add('magnifier', { anchors: ANCHORS })! as Magnifier).magnifier.timeframe).toBe('auto');
     });
 });

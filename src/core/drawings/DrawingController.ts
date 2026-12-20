@@ -31,6 +31,18 @@ function factoryDefaults(d: Drawing): DrawingToolDefaults | undefined {
     return fresh ? captureToolDefaults(fresh) : undefined;
 }
 
+/** Drop remembered settings a type does not carry over (a legacy Magnifier timeframe, say)
+ *  from a persisted bag; unknown types keep theirs whole. */
+function rememberedSettings(type: string, settings: DrawingToolDefaults): DrawingToolDefaults {
+    if (!settings.props) return settings;
+    const fresh = createDrawing(type as DrawingTypeKey, { paneId: 'price' });
+    if (!fresh) return settings;
+    const props = fresh.rememberedProps(settings.props);
+    if (props && Object.keys(props).length > 0) return { ...settings, props };
+    const { props: _dropped, ...rest } = settings;
+    return rest;
+}
+
 /** Optional seed for a programmatic {@link DrawingController.add}. */
 export interface AddInit {
     paneId?: string;
@@ -253,7 +265,10 @@ export class DrawingController {
         const next = new Map<DrawingTypeKey, DrawingToolDefaults>();
         for (const [type, raw] of Object.entries(map ?? {})) {
             const d = sanitizeToolDefaults(raw);
-            if (d) next.set(type as DrawingTypeKey, clonePlain(d));
+            if (!d) continue;
+            const clean = rememberedSettings(type, d);
+            if (!clean.style && !clean.text && !clean.props) continue;
+            next.set(type as DrawingTypeKey, clonePlain(clean));
         }
         const changed = new Set<DrawingTypeKey>([...this.defaults.keys(), ...next.keys()]);
         for (const type of [...changed]) if (sameToolDefaults(this.defaults.get(type), next.get(type))) changed.delete(type);
@@ -287,7 +302,9 @@ export class DrawingController {
     setToolTemplates(map: Readonly<Record<string, unknown>> | null | undefined): void {
         const next = new Map<DrawingTypeKey, DrawingToolTemplate[]>();
         for (const [type, raw] of Object.entries(map ?? {})) {
-            const list = sanitizeToolTemplates(raw);
+            const list = sanitizeToolTemplates(raw)
+                .map((t) => ({ ...t, settings: rememberedSettings(type, t.settings) }))
+                .filter((t) => t.settings.style || t.settings.text || t.settings.props);
             if (list.length > 0) next.set(type as DrawingTypeKey, list);
         }
         const changed = [...new Set<DrawingTypeKey>([...this.templates.keys(), ...next.keys()])].filter(
@@ -303,8 +320,10 @@ export class DrawingController {
      *  it stands in the list; a new name goes last. */
     saveToolTemplate(type: DrawingTypeKey, name: string, settings: DrawingToolDefaults): void {
         if (!getDrawingType(type)) return;
-        const [entry] = sanitizeToolTemplates([{ name, settings }]);
-        if (!entry) return;
+        const [raw] = sanitizeToolTemplates([{ name, settings }]);
+        if (!raw) return;
+        const entry = { ...raw, settings: rememberedSettings(type, raw.settings) };
+        if (!entry.settings.style && !entry.settings.text && !entry.settings.props) return;
         const list = this.templates.get(type) ?? [];
         const at = list.findIndex((t) => t.name === entry.name);
         this.templates.set(type, at < 0 ? [...list, clonePlain(entry)] : list.map((t, i) => (i === at ? clonePlain(entry) : t)));
