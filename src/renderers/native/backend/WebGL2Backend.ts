@@ -645,7 +645,7 @@ export class WebGL2Backend implements IRenderBackend {
         const gl = this.gl;
         if (!gl || this.contextLost || gl.isContextLost()) return;
         this.deleteFbos(gl);
-        for (const tex of this.sliceTex.values()) gl.deleteTexture(tex);
+        for (const entry of this.sliceTex.values()) gl.deleteTexture(entry.tex);
         this.sliceTex.clear();
         this.liveSlices.clear();
     }

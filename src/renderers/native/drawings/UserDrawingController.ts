@@ -1349,9 +1349,9 @@ export class UserDrawingController implements IDrawingsRendererPort {
 
     /** Release cached interleave slice canvases without touching the top layer's painted flag. */
     private clearSliceCache(): void {
-        for (const canvas of this.sliceCache.values()) {
-            canvas.width = 0;
-            canvas.height = 0;
+        for (const cached of this.sliceCache.values()) {
+            cached.canvas.width = 0;
+            cached.canvas.height = 0;
         }
         this.sliceCache.clear();
     }
