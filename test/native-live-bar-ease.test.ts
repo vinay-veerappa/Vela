@@ -126,4 +126,24 @@ describe('NativeRenderer forming-bar glide', () => {
         r.applyFeature('animLiveBar', 99_999);
         expect(r.readFeature('animLiveBar')).toBe(LIVE_BAR_EASE_MAX_MS);
     });
+
+    it('snaps within 0.5 CSS px on a laid-out price pane and skips animator on unchanged OHLC', () => {
+        const { r, anyR, starts } = makeRenderer(90);
+        r.setBars([bar(1000, 21500), bar(2000, 21500)]);
+        r.updateBar(bar(2000, 21500)); // first tick snaps
+        r.updateBar(bar(2000, 21500)); // unchanged OHLC must not start animator
+        expect(starts()).toBe(0);
+
+        const pricePane = anyR.scene.ensurePane('price', 'price', 0, 1);
+        pricePane.bounds = { top: 0, height: 800 };
+        pricePane.scale = { min: 21400, max: 21600, log: false }; // 0.25 pts/px → 0.5px = 0.125 pts
+
+        r.updateBar(bar(2000, 21502));
+        expect(starts()).toBe(1);
+        let frames = 0;
+        while (anyR.easeLiveBar(16) && frames < 100) frames += 1;
+        // 2 pts -> 0.125 pts at tau=90ms takes ~16 frames (~250ms), vs ~30+ frames with close*1e-6
+        expect(frames).toBeLessThan(20);
+        expect(anyR.liveEaseClose).toBe(21502);
+    });
 });

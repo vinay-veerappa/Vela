@@ -96,7 +96,7 @@ describe('animTick settles when a resize strands its targets outside the clamp',
         ticksToSettle(r);
         const settledEmits = emits();
         for (let i = 0; i < 50; i += 1) r.animTick(16); // the Animator would have stopped; even direct ticks must not move anything
-        expect(emits()).toBe(settledEmits + 50); // ticks still report, but…
+        expect(emits()).toBe(settledEmits); // no spurious viewport emissions when neither viewport nor scale changed
         expect(r.animTick(16)).toBe(false); // …the loop keeps reporting settled (no re-arm)
     });
 });

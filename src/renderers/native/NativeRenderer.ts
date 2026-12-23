@@ -2548,7 +2548,11 @@ export class NativeRenderer implements IChartRenderer {
             this.bars[n - 1] = bar; // actual forming bar — the ease target
             if (!this.animLiveBar.on || this.liveEaseTime !== bar.time) {
                 this.syncLiveEase(bar); // glide off, or the first tick of this bar: snap
-            } else {
+            } else if (
+                bar.high !== this.liveEaseHigh
+                || bar.low !== this.liveEaseLow
+                || bar.close !== this.liveEaseClose
+            ) {
                 this.animator.start(); // glide the displayed high/low/close toward this tick
             }
         } else if (!last || isNewerBar(bar, last)) {
@@ -2598,7 +2602,11 @@ export class NativeRenderer implements IChartRenderer {
     private easeLiveBar(dtMs: number): boolean {
         const target = this.bars[this.bars.length - 1];
         if (!target || this.liveEaseTime !== target.time) return false;
-        const eps = Math.max(1e-9, Math.abs(target.close) * 1e-6);
+        const pricePane = this.scene.panes.get(PRICE_PANE_ID);
+        const pxEps = pricePane && pricePane.bounds.height > 0 && pricePane.scale.max > pricePane.scale.min
+            ? ((pricePane.scale.max - pricePane.scale.min) / pricePane.bounds.height) * 0.5
+            : 0;
+        const eps = Math.max(1e-9, Math.abs(target.close) * 1e-6, pxEps);
         const tau = this.animLiveBar.tau; // 0 ⇒ easeToward returns the target (a mid-glide switch-off snaps)
         const nh = easeToward(this.liveEaseHigh, target.high, dtMs, tau);
         const nl = easeToward(this.liveEaseLow, target.low, dtMs, tau);
@@ -3273,6 +3281,7 @@ export class NativeRenderer implements IChartRenderer {
         }
 
         const clamped = this.clampViewport(barSpacing, rightOffset);
+        const vpChanged = clamped.barSpacing !== vp.barSpacing || clamped.rightOffset !== vp.rightOffset;
         // The clamp bounds depend on the chart WIDTH, so a resize (splitter drag, layout
         // change) can strand a target outside the reachable range mid-ease. Snap a target
         // the clamp rejected onto the bound it chose — otherwise the ease above re-arms
@@ -3280,15 +3289,22 @@ export class NativeRenderer implements IChartRenderer {
         // jittering rightOffset through the zoom anchor until a pointerdown re-aligns it.
         if (clamped.barSpacing !== barSpacing) this.targetBarSpacing = clamped.barSpacing;
         if (this.scrollTargetRO != null && clamped.rightOffset !== rightOffset) this.scrollTargetRO = clamped.rightOffset;
-        this.coords.setViewport(clamped);
+        if (vpChanged) this.coords.setViewport(clamped);
+        const pricePane = this.scene.panes.get(PRICE_PANE_ID);
+        const prevMin = pricePane?.scale.min;
+        const prevMax = pricePane?.scale.max;
         this.computeScales(); // sets pane.scaleTarget (animator active → no snap)
-        if (this.easeScales(dtMs)) active = true;
+        const scalesMoving = this.easeScales(dtMs);
+        if (scalesMoving) active = true;
+        const scaleChanged = scalesMoving
+            || pricePane?.scale.min !== prevMin
+            || pricePane?.scale.max !== prevMax;
         if (this.easeLiveBar(dtMs)) active = true; // glide the forming bar toward the latest tick
         this.skeletonClockMs += dtMs; // drives the loading-skeleton pulse (harmless when none show)
         this.paintData();
         this.renderCrosshairLayer();
         this.updateLegendValues(); // the animator owns the frame — renderFrame won't run
-        this.emitViewportChange();
+        if (vpChanged || scaleChanged) this.emitViewportChange();
         return active;
     }
 
