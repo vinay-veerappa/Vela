@@ -8,9 +8,12 @@ export function inPlot(x: number, y: number, proj: Projector): boolean {
     return x >= 0 && y >= 0 && x <= proj.width && y <= proj.height;
 }
 
+/** Conservative horizontal viewport cull for bounded, non-extended user drawings.
+ *  Single-anchor, forward-extending tools (`anchoredvwap`, `fairvaluegap`, `orderblock`,
+ *  `liquidity`) are intentionally excluded: `timeExtent()` only spans their origin anchor,
+ *  so culling when the origin scrolls left hides lines/zones that still cross the viewport. */
 const CULLABLE_BOUNDED_TYPES = new Set([
     'box',
-    'anchoredvwap',
     'fixedrangevp',
     'regressionchannel',
     'freehand',
@@ -20,9 +23,6 @@ const CULLABLE_BOUNDED_TYPES = new Set([
     'triangle',
     'rotatedrect',
     'position',
-    'fairvaluegap',
-    'orderblock',
-    'liquidity',
 ]);
 
 /** Conservative horizontal viewport cull for bounded, non-extended user drawings. */
