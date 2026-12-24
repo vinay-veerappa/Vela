@@ -147,7 +147,8 @@ export class WorkspaceReplay {
     }
 
     pause(): this {
-        if (!this.playing) return this;
+        const anyPlaying = this.playing || this.host.cells().some((c) => c.chart.replay.state.playing);
+        if (!anyPlaying) return this;
         this.playing = false;
         this.syncPlayback();
         this.bus.emit('replay:pause', undefined);
@@ -345,7 +346,14 @@ export class WorkspaceReplay {
             chart.on('replay:tick', (e) => {
                 if (this.session && isActive()) this.bus.emit('replay:tick', e);
             }),
-            // A single chart runs its own timer: a pause it takes on its own (a seek) is the session's.
+            // A single chart runs its own timer: play/pause it takes on its own (a seek or
+            // carried switch) is the session's.
+            chart.on('replay:play', (e) => {
+                if (!this.session || this.muted > 0 || chart !== this.solo()) return;
+                this.playing = true;
+                this.intervalMs = e.intervalMs;
+                this.bus.emit('replay:play', e);
+            }),
             chart.on('replay:pause', () => {
                 if (!this.session || this.muted > 0 || !this.playing || chart !== this.solo()) return;
                 this.playing = false;

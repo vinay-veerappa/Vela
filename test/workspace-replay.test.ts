@@ -302,4 +302,22 @@ describe('WorkspaceReplay', () => {
         replay.pause();
         expect(a.chart.replay.state.playing).toBe(false);
     });
+
+    it('mirrors solo chart replay:play and pause() always stops a playing chart', async () => {
+        const a = cell('a', 'AAA', '60');
+        const { replay } = workspace([a]);
+        await a.chart.ready();
+        await replay.start({ from: T0 + 10 * DAY });
+        const events: string[] = [];
+        replay.on('replay:play', (e) => events.push(`play:${e.intervalMs}`));
+        replay.on('replay:pause', () => events.push('pause'));
+
+        a.chart.replay.play(50);
+        expect(replay.state.playing).toBe(true);
+        expect(replay.state.intervalMs).toBe(50);
+        replay.pause();
+        expect(replay.state.playing).toBe(false);
+        expect(a.chart.replay.state.playing).toBe(false);
+        expect(events).toEqual(['play:50', 'pause']);
+    });
 });
