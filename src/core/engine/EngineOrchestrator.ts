@@ -2389,17 +2389,20 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
     /** IndicatorController: re-run an indicator with merged input overrides (Pine session OR native instance). */
     applyInputs(id: string, values: Record<string, InputValue>): void {
         const record = this.registry.get(id);
-        if (!record || (!record.session && !record.native)) return;
+        if (!record) return;
         record.inputValues = { ...record.inputValues, ...values };
         // Reflect the new value in the open dialog immediately (the model arrives async).
         if (record.renderHandle) this.renderer.setIndicatorInputs(record.renderHandle, record.inputValues);
         // The next emitted model structurally remounts (input changes can restructure).
         record.pendingStructural = true;
         // Spinner during the re-compute (Pine only — native indicators drive their own status).
-        if (!record.hidden && !record.native) this.setLoading(record, true);
+        if (!record.hidden && !record.native && record.session) this.setLoading(record, true);
         record.pendingCause = 'inputs';
         if (record.session) record.session.update(record.inputValues);
-        else if (record.native && !record.hidden) record.native.instance.setInputs(record.inputValues);
+        else if (record.native) {
+            if (!record.hidden) record.native.instance.setInputs(record.inputValues);
+            else record.native.stale = true;
+        }
         this.events.emit('indicator:inputs', { id });
     }
 
@@ -2418,14 +2421,14 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
      *  Script indicators only: natives have no declaration props. */
     applyProps(id: string, values: Record<string, InputValue>): void {
         const record = this.registry.get(id);
-        if (!record?.session) return;
+        if (!record || record.native) return;
         record.propValues = { ...record.propValues, ...values };
         // Reflect the new value in the open dialog immediately (the model arrives async).
         if (record.renderHandle) this.renderer.setIndicatorInputs(record.renderHandle, record.inputValues, record.propValues);
         record.pendingStructural = true;
-        if (!record.hidden) this.setLoading(record, true);
+        if (!record.hidden && record.session) this.setLoading(record, true);
         record.pendingCause = 'inputs';
-        record.session.update(record.inputValues, record.propValues);
+        if (record.session) record.session.update(record.inputValues, record.propValues);
         this.events.emit('indicator:inputs', { id });
     }
 

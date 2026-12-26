@@ -620,6 +620,7 @@ export class ChartCell {
         this.inner.on('indicator:added', () => {
             this.syncPresentNatives();
             this.refreshNativeCatalog();
+            this.deps.onStateDirty();
         });
         this.inner.on('indicator:inputs', ({ id }) => {
             this.syncPresentNatives();
@@ -681,6 +682,7 @@ export class ChartCell {
             }
             this.syncPresentNatives();
             this.refreshNativeCatalog();
+            this.deps.onStateDirty();
         });
         this.syncPresentNatives();
         this.refreshNativeCatalog();
@@ -1951,7 +1953,7 @@ export class ChartCell {
         // Market last, as ONE in-place switch — `market:changed` re-syncs the cell
         // overlays and notifies the workspace (chrome projection, retention).
         const symbol = prefixedSymbol(cs);
-        const session = normalizeSession(cs.session) ?? 'regular';
+        const session = cs.session !== undefined ? (normalizeSession(cs.session) ?? 'regular') : this.session;
         const bars = typeof cs.bars === 'number' && Number.isFinite(cs.bars) && cs.bars > 0 ? cs.bars : 0;
         const next: { symbol?: string; timeframe?: string; bars?: number; session?: MarketSession } = {};
         if (symbol && symbol !== this.symbol) next.symbol = symbol;
